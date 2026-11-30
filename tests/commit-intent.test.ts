@@ -276,9 +276,9 @@ describe('AC5: no other turn and no sub-agent gains an approval from the model',
     expect(model.texts).toEqual([])
   })
 
-  test("a sub-agent's commit and release stay refused inside Mike's model-approved turn", async ($, on) => {
+  test("a sub-agent's plain commit runs and its release stays refused inside Mike's model-approved turn", async ($, on) => {
     await typed($, on, 'ship 0.59.0 and save my work', 'commit+release')
-    expect(await bash($, COMMIT, 'a1')).toBeDefined()
+    expect(await bash($, COMMIT, 'a1')).toBeUndefined()
     expect(await bash($, RELEASE, 'a1')).toBeDefined()
     expect(await bash($, COMMIT)).toBeUndefined()
   })
@@ -348,17 +348,18 @@ describe('AC10: the model is asked once per prompt, and only when the gate would
     expect(model.texts.length).toBe(1)
   })
 
-  test("Mike's call widens the request, and a sub-agent's commit and release stay refused", async ($, on) => {
+  test("Mike's call widens the request, a sub-agent's plain commit runs, and its release stays refused", async ($, on) => {
     const { model } = await typed($, on, 'ship 0.59.0', 'commit+release')
     expect(await bash($, RELEASE)).toBeUndefined()
-    expect(await bash($, COMMIT, 'a1')).toBeDefined()
+    expect(await bash($, COMMIT, 'a1')).toBeUndefined()
     expect(await bash($, RELEASE, 'a1')).toBeDefined()
     expect(model.texts.length).toBe(1)
   })
 
   test("a sub-agent's gated call asks the model nothing", async ($, on) => {
     const { model } = await typed($, on, 'ship 0.59.0', 'release')
-    expect(await bash($, COMMIT, 'a1')).toBeDefined()
+    expect(await bash($, COMMIT, 'a1')).toBeUndefined()
+    expect(await bash($, RELEASE, 'a1')).toBeDefined()
     expect(model.texts).toEqual([])
   })
 

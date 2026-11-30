@@ -79,17 +79,17 @@ has "rule 6 limits options to a real fork"          'real fork that Mike has not
 has "rule 6 keeps options before irreversible acts" 'outward-facing or irreversible action'
 has "rule 6 exempts commits and pushes from options" 'Commits and ordinary pushes are the exception'
 has "rule 6 asks one approval question"             'one approval question, not three options'
-has "rule 6 points at the session commit rules"     'The commit rules in the session.s system prompt \("Commits and code comments"\) say when a request or a pick approves one, and what to ask'
+has "rule 6 points at the session commit rules"     'The commit rules in the session.s system prompt \("Commits and code comments"\) say what counts as a plain commit and an ordinary push, when a request or a pick approves the rest, and what to ask'
 has "rule 6 makes a branch sync no fork"            'How to sync a branch with its own remote is no fork, and the same rules give its steps'
 has "rule 6 asks each approval alone"               'Ask each such question through `AskUserQuestion`, on its own'
-has "rule 6 runs a commit and a feature-branch merge with no question" 'A commit, and a local merge or a pull that does not rebase onto a feature branch, gets no question at all: run it'
+has "rule 6 runs a commit, an ordinary push and a feature-branch merge with no question" 'A commit, an ordinary push, and a local merge or a pull that does not rebase onto a feature branch, get no question at all: run them'
+has "rule 6 lets a sub-agent commit and push plainly" 'A sub-agent runs its own plain commits and ordinary pushes too\.'
+has "rule 6 sends no tag from a push" 'Only GitHub makes tags, so a push that would send a tag is refused: run it again with `--no-follow-tags`, with no question'
+has "rule 6 asks only about a push that is no ordinary push" 'A push that is no ordinary push, a merge into the default branch or a release gets one approval question'
 has "rule 6 commits a sub-agent's tree with no question" 'A tree a sub-agent hands back commits with no question\.'
-has "rule 6 asks the landing before a feature-branch push" 'Before any push of a feature branch, ask how it lands, and recommend a pull request'
-has "rule 6 pushes a feature branch only for a pull request or an upstream" 'Push a feature branch only when it lands as a pull request or already tracks a remote branch, and that plain push needs no question'
-has "rule 6 pushes only the default branch after a local merge" 'A local merge pushes only the default branch, so no remote feature branch is created'
+has "rule 6 asks how a feature branch lands" "How a feature branch lands is Mike's choice: ask it once the commit has landed, and recommend a pull request"
+has "rule 6 never holds a push back for the landing" 'That question never holds back an ordinary push'
 has "rule 6 runs a picked local merge with no second question" 'A local merge pick that names the branch approves that merge, so ask no second question'
-has "rule 6 frees a default-branch push of green commits" 'A plain push of the default branch needs no question either when every commit it sends was made from the exact tree a green `Final suite run:` saw'
-has "rule 6 lets a sub-agent commit and push after green" 'A sub-agent may run that commit and push itself after the green run, and nobody runs the full suite just to commit'
 has "rule 6 never takes a prompt as the approval"    'A permission prompt is never the approval, because a prompt that appears mid-flow gets answered without a review'
 has "rule 6 keeps the Index pipeline silent"        'An Index pipeline run never asks to commit or push'
 if grep -qF '## Commits and code comments' "$ROOT/hooks/mods/prompt-rules.ts"; then
@@ -398,10 +398,10 @@ for source in "$ROOT/README.md" "$ROOT/hooks/mods/prompt-rules.ts"; do
   else
     no "${source#"$ROOT"/} denies no commit and no unit landing in any statement" "$gated of $stated statements still deny one"
   fi
-  if grep -qE '[Ee]very (main-session )?\\?`git commit\\?` runs with no question' "$source" && ! grep -qE 'counts as a commit in every tree|Ask the commit question alone|brings back the commit question' "$source"; then
-    ok "${source#"$ROOT"/} says every main-session commit runs with no question, and asks no commit question"
+  if grep -qE '[Ee]very plain commit and every ordinary push runs with no question' "$source" && ! grep -qE 'counts as a commit in every tree|Ask the commit question alone|brings back the commit question' "$source"; then
+    ok "${source#"$ROOT"/} says every plain commit and ordinary push runs with no question, and asks no commit question"
   else
-    no "${source#"$ROOT"/} says every main-session commit runs with no question, and asks no commit question" "no statement of the free commit, or a stale commit question"
+    no "${source#"$ROOT"/} says every plain commit and ordinary push runs with no question, and asks no commit question" "no statement of the free commit and push, or a stale commit question"
   fi
   if grep -qE 'onto a feature branch runs with no question, whatever it merges' "$source"; then
     ok "${source#"$ROOT"/} says a local merge or pull onto a feature branch runs with no question, a unit landing included"
@@ -475,6 +475,7 @@ else
 fi
 lacks "rule 6 leaves the approval policy to the system prompt" 'ledger|catch-up merge|history rewrite|gh alias set|approves the actions it names|His answer is the approval|A plan file needs no question'
 lacks "rule 6 asks no commit question" 'Without that green run, the tree is work Mike did not ask to commit|A commit, a push, a merge into the default branch or a release gets one approval question'
+lacks "rule 6 asks no push question and ties no push to a green run" 'Before any push of a feature branch|Push a feature branch only when|A local merge pushes only the default branch|after the green run|green `Final suite run:` saw'
 
 echo
 echo "$PASS passed, $FAIL failed"

@@ -120,7 +120,7 @@ import {
   recordOf,
   withChurn,
 } from './mods/cache-meter'
-import type { Action, ApiWrite, Approval, AskFacts, CatchUp, Commit, Gated, Head, Landing, PendingRelease, Pick, PullRebase, Refs, RequestedCall, Writes } from './mods/commit-approval'
+import type { Action, ApiWrite, Approval, AskFacts, CatchUp, Gated, Head, Landing, PendingRelease, Pick, PullRebase, PushCall, Refs, RequestedCall } from './mods/commit-approval'
 import {
   AGENT_CONFIG_MERGE_REFUSAL,
   AGENT_MERGE_REFUSAL,
@@ -131,7 +131,15 @@ import {
   MOVE_REFUSAL,
   ONE_REFUSAL,
   RELEASE_REFUSAL,
-  UNREAD_TREE_REFUSAL,
+  followTagsRefusalOf,
+  SUBMODULE_TAGS_REFUSAL,
+  TAG_PUSH_REFUSAL,
+  UNPLACED_TAG_REFUSAL,
+  CONFIGURED_PUSH_REFUSAL,
+  CONFIG_LINE_REFUSAL,
+  UNATTENDED_PUSH_REFUSAL,
+  BRANCH_RESET_REFUSAL,
+  changesConfigOf,
   agentReleaseRefusalOf,
   agentUnreadRefusalOf,
   aliasSetsOf,
@@ -173,8 +181,8 @@ import {
   pickOf,
   refOf,
   requestedCallsOf,
-  leftOutOf,
-  leftOutRefusal,
+  plainCallsOf,
+  pushStatementsOf,
   readLine,
   releaseCountOf,
   requestedOf,
@@ -184,16 +192,14 @@ import {
   intentText,
   mayAskIntent,
   withIntent,
-  isAllOf,
-  unnamedOf,
 } from './mods/commit-approval'
 import { FAILED_REFUSAL, SUBAGENT_REFUSAL, commitVerdict } from './mods/commit-guard'
 import { dryRunArgvOf, followedTagsOf } from './mods/follow-tags'
 import { subjectVerdict } from './mods/commit-subject'
 import { isAttendedPrompt, isAttendedSession, isDesktopSession, isScheduledFire, laneOf } from './mods/lane'
 import { bareSetRefusal, repairedNotice, runsGit } from './mods/false-bare'
-import type { Script, SuiteParts } from './mods/full-suite'
-import { SUITE_PARTS_FILE, installPathsOf, isFinalRunDispatch, isWholeRun, partOf, suitePartsOf, suiteRefusal } from './mods/full-suite'
+import type { Script } from './mods/full-suite'
+import { installPathsOf, isFinalRunDispatch, suiteRefusal } from './mods/full-suite'
 import { bufferWarningOf } from './mods/monitor'
 import { parseShell } from './mods/shell'
 import { callerKeyOf, freshnessOf, isFinalDescription, isMcpTool, isOutwardTool, isRepeated, isSubmitLine, readSourceOf, readsAfter, refusalTextOf, refusalsAfter, repeatReminderOf, sourcesRefusalOf } from './mods/outward'
@@ -297,7 +303,6 @@ import {
   notificationHandsBack,
   proseOf,
   questionRefusalOf,
-  shownTextOf,
 } from './mods/question-rule'
 import {
   DOORBELL_MS,
@@ -353,9 +358,6 @@ const pendingReleases = atom({ plugin: 'workbench-core', key: 'pendingReleases' 
 const turnScheduled = atom({ plugin: 'workbench-core', key: 'turnScheduled' } as const, false)
 const turnForwards = atom({ plugin: 'workbench-core', key: 'turnForwards' } as const, false)
 const suiteRunners = atom({ plugin: 'workbench-core', key: 'suiteRunners' } as const, [])
-const greenTree = atom({ plugin: 'workbench-core', key: 'greenTree' } as const, null)
-const greenParts = atom({ plugin: 'workbench-core', key: 'greenParts' } as const, null)
-const greenCommits = atom({ plugin: 'workbench-core', key: 'greenCommits' } as const, [])
 const statusLine = atom({ plugin: 'workbench-core', key: 'statusLine' } as const, null)
 const learnings = atom({ plugin: 'workbench-core', key: 'learnings' } as const, {})
 const replyRows = atom({ plugin: 'workbench-core', key: 'replyRows' } as const, null)
@@ -699,13 +701,13 @@ async function pendingReleaseOf($: EngineInterface, command: string): Promise<Pe
   return { ...release, names: top === undefined ? [release.repo] : [release.repo, top] }
 }
 
-async function askRefusal($: EngineInterface, missing: readonly Gated[], command: string, dir: string, isApart = false, tags: readonly string[] = []): Promise<string> {
+async function askRefusal($: EngineInterface, missing: readonly Gated[], command: string, dir: string, isApart = false): Promise<string> {
   const release = missing.length === 1 && missing[0] === 'release' ? await pendingReleaseOf($, command) : undefined
   if (release !== undefined) await update($, pendingReleases, releases => [...releases.filter(each => !sameRelease(each, release)), release])
   const kind = release === undefined ? lineKindOf(missing, command) : undefined
   if (kind !== undefined) await update($, pendingLines, lines => ({ ...lines, [command]: kind }))
   const rewrites = [...rewriteKindsOf(command), ...(isApart ? (['history'] as const) : [])]
-  const facts = { ...(await askFactsOf($, command, dir)), rewrites, ...(isApart ? { isApart: true as const } : {}), ...(tags.length === 0 ? {} : { tags }) }
+  const facts = { ...(await askFactsOf($, command, dir)), rewrites, ...(isApart ? { isApart: true as const } : {}) }
   return askRefusalOf(missing, release === undefined ? facts : { ...facts, release })
 }
 
@@ -713,11 +715,11 @@ async function pickedReleaseOf($: EngineInterface, approval: Approval, command: 
   return approval !== 'none' && approval.release !== undefined ? pendingReleaseOf($, command) : undefined
 }
 
-async function commitGuardOf($: EngineInterface, command: unknown, agentId: string | undefined, sessionAttended: boolean | undefined, isGreenFree: boolean): Promise<string | undefined> {
+async function commitGuardOf($: EngineInterface, command: unknown, agentId: string | undefined, sessionAttended: boolean | undefined, isPlainFree: boolean): Promise<string | undefined> {
   const line = typeof command === 'string' ? command : ''
   const lane = await $.workbench.callerLane(agentId === undefined ? {} : { agentId }).catch(() => undefined)
   const isUnattended = sessionAttended !== true || !(await read($, turnAttended))
-  return commitVerdict(parseShell(line), line, { lane, isUnattended, isGreenFree })?.deny
+  return commitVerdict(parseShell(line), line, { lane, isUnattended, isPlainFree })?.deny
 }
 
 async function isSubAgentCaller($: EngineInterface, agentId: string | undefined): Promise<boolean> {
@@ -751,179 +753,236 @@ async function suiteRootsOf($: EngineInterface): Promise<{ home: string | undefi
   return { home, pluginRoots: [(await $.env.get('CLAUDE_PLUGIN_ROOT')) || $.plugin.root, ...installed] }
 }
 
-async function treeAt($: EngineInterface, dir: string, isStaged: boolean): Promise<{ top: string; tree: string } | undefined> {
-  const top = await gitOut($, dir, ['rev-parse', '--show-toplevel'])
-  const index = await gitOut($, dir, ['rev-parse', '--path-format=absolute', '--git-path', 'index'])
-  const owner = (await $.session.id().catch(() => 'session')).replace(/[^A-Za-z0-9-]/g, '')
-  const name = `workbench-tree-index-${owner}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-  const scratch = await gitOut($, dir, ['rev-parse', '--path-format=absolute', '--git-path', name])
-  if (top === undefined || index === undefined || scratch === undefined || !scratch.endsWith(`/${name}`)) return undefined
-  const git = (args: readonly string[]) => $.process.run(['git', '-C', top, ...args], { env: { GIT_INDEX_FILE: scratch }, timeoutMs: 60_000 })
-  try {
-    const copied = await $.process.run(['cp', index, scratch], { timeoutMs: 10_000 })
-    if (copied.exitCode !== 0 && isStaged) return undefined
-    if (!isStaged && (await git(['add', '-A'])).exitCode !== 0) return undefined
-    const written = await git(['write-tree'])
-    const tree = written.stdout.trim()
-    return written.exitCode === 0 && /^[0-9a-f]{40,64}$/.test(tree) ? { top, tree } : undefined
-  } finally {
-    await $.process.run(['rm', '-f', scratch, `${scratch}.lock`], { timeoutMs: 10_000 }).catch(() => undefined)
-  }
-}
+const MIRROR_OFF: ReadonlySet<string> = new Set(['false', 'no', 'off', '0'])
 
-async function committedPartsAt($: EngineInterface, top: string): Promise<SuiteParts | 'none' | 'blocked'> {
-  const listed = await $.process.run(['git', '-C', top, '--literal-pathspecs', 'ls-tree', '--name-only', 'HEAD', '--', SUITE_PARTS_FILE], { timeoutMs: 10_000 })
-  if (listed.exitCode !== 0) return 'blocked'
-  if (listed.stdout.trim() === '') return 'none'
-  const declared = await $.process.run(['git', '-C', top, 'show', `HEAD:${SUITE_PARTS_FILE}`], { timeoutMs: 10_000 })
-  const parts = declared.exitCode === 0 ? suitePartsOf(declared.stdout, top) : undefined
-  if (parts === undefined) return 'blocked'
-  for (const file of parts.files) {
-    if ((await $.process.run(['git', '-C', top, 'cat-file', '-e', `HEAD:${file}`], { timeoutMs: 10_000 })).exitCode !== 0) return 'blocked'
-  }
-  const changed = await $.process.run(['git', '-C', top, '--literal-pathspecs', 'diff', '--quiet', 'HEAD', '--', ...parts.files], { timeoutMs: 10_000 })
-  return changed.exitCode === 0 ? parts : 'blocked'
-}
-
-async function isGreenAt($: EngineInterface, dir: string): Promise<boolean> {
-  const green = await read($, greenTree)
-  if (green === null) return false
-  const staged = await treeAt($, dir, true)
-  return staged !== undefined && staged.top === green.top && staged.tree === green.tree
-}
-
-async function isFreePushAt($: EngineInterface, dir: string, remote: string | undefined, ref: string | undefined, isAfterCommit: boolean, isGreenOnly: boolean, sent: string[]): Promise<boolean> {
-  const branch = await gitOut($, dir, ['symbolic-ref', '--short', '-q', 'HEAD'])
-  if (branch === undefined) return false
-  const pushed = remote === undefined ? await gitOut($, dir, ['for-each-ref', '--format=%(push:remotename) %(push:remoteref)', `refs/heads/${branch}`]) : undefined
-  const [target = '', remoteRef = ''] = pushed?.split(' ') ?? []
-  const name = remote ?? target
-  if (name === '' || name.includes('/') || (remote === undefined ? remoteRef !== `refs/heads/${branch}` : ref !== branch && ref !== `refs/heads/${branch}`)) return false
-  const isDefault = isDefaultBranch(branch, await gitOut($, dir, ['symbolic-ref', '-q', `refs/remotes/${name}/HEAD`]))
-  if (!(await isPlainPushConfig($, dir, name))) return false
-  const repo = await pinRemotes($, dir)
-  const urls = (await gitOut($, dir, ['remote', 'get-url', '--push', '--all', name]))?.split('\n').map(url => url.trim())
-  const pinned = repo === undefined ? undefined : (await read($, remoteUrls))[remoteKeyOf(repo, name)]
-  if (pinned === undefined || urls === undefined || urls.length === 0 || urls.some(url => url !== pinned)) return false
-  return ((!isDefault && !isGreenOnly) || (await isGreenRangeAt($, dir, name, branch, isAfterCommit))) && (await sendsNoTagAt($, dir, name, branch, sent))
-}
-
-async function sendsNoTagAt($: EngineInterface, dir: string, remote: string, branch: string, sent: string[]): Promise<boolean> {
-  const followTags = await configValueOf($, dir, 'push.followTags')
-  if (followTags === null || (followTags !== undefined && REBASE_OFF_VALUES.has(followTags.toLowerCase()))) return true
-  if (followTags === undefined) return false
-  const dry = await $.process.run(dryRunArgvOf(dir, remote, branch), { env: { GIT_TERMINAL_PROMPT: '0' }, timeoutMs: 30_000 }).catch(() => undefined)
-  const tags = dry === undefined || dry.exitCode !== 0 ? undefined : followedTagsOf(dry.stdout, branch)
-  sent.push(...(tags ?? []))
-  return tags !== undefined && tags.length === 0
-}
-
-const writesUnder = (spec: string, prefix: string): boolean => {
-  const target = spec.replace(/^\+/, '').split(':')[1]
-  if (target === undefined || target === '') return false
-  const star = target.indexOf('*')
-  return star === -1 ? target.startsWith(prefix) : prefix.startsWith(target.slice(0, star)) || target.slice(0, star).startsWith(prefix)
-}
-
-async function isOnlyFetchInto($: EngineInterface, dir: string, remote: string): Promise<boolean> {
-  const listed = await $.process.run(['git', '-C', dir, 'config', '--get-regexp', '^remote\\..*\\.fetch$'], { timeoutMs: 10_000 }).catch(() => undefined)
-  if (listed === undefined || listed.exitCode !== 0) return false
-  const own = `remote.${remote}.fetch`
-  return listed.stdout
+async function widensPushAt($: EngineInterface, dir: string): Promise<boolean> {
+  const settings = await $.process.run(['git', '-C', dir, 'config', '--get-regexp', '^remote\\..*\\.(mirror|push)$'], { timeoutMs: 10_000 }).catch(() => undefined)
+  if (settings === undefined || (settings.exitCode !== 0 && settings.exitCode !== 1)) return true
+  return settings.stdout
     .split('\n')
     .filter(entry => entry.trim() !== '')
-    .every(entry => {
-      const [key = '', spec = ''] = entry.trim().split(/\s+/)
-      return key === own || !writesUnder(spec, `refs/remotes/${remote}/`)
+    .some(entry => {
+      const [key = '', value = ''] = entry.trim().split(/\s+/)
+      return key.toLowerCase().endsWith('.push') || !MIRROR_OFF.has(value.toLowerCase())
     })
 }
 
-async function isGreenRangeAt($: EngineInterface, dir: string, remote: string, branch: string, isAfterCommit: boolean): Promise<boolean> {
-  if ((await gitOut($, dir, ['config', '--get-all', `remote.${remote}.fetch`])) !== `+refs/heads/*:refs/remotes/${remote}/*`) return false
-  if (!(await isOnlyFetchInto($, dir, remote))) return false
-  const tracked = `refs/remotes/${remote}/${branch}`
-  const isAncestor = await $.process.run(['git', '-C', dir, 'merge-base', '--is-ancestor', tracked, 'HEAD'], { timeoutMs: 10_000 }).then(({ exitCode }) => exitCode === 0, () => false)
-  if (!isAncestor) return false
-  const listed = await $.process.run(['git', '-C', dir, 'rev-list', `${tracked}..HEAD`], { timeoutMs: 10_000 }).catch(() => undefined)
-  if (listed === undefined || listed.exitCode !== 0) return false
-  const range = listed.stdout.split('\n').map(sha => sha.trim()).filter(sha => sha !== '')
-  const green = new Set(await read($, greenCommits))
-  return (range.length > 0 || isAfterCommit) && range.every(sha => green.has(sha))
-}
-
-const COMMIT_HOOKS = ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit'] as const
-
-async function hasCommitHooks($: EngineInterface, dir: string): Promise<boolean> {
-  const hooks = await gitOut($, dir, ['rev-parse', '--path-format=absolute', '--git-path', 'hooks'])
-  if (hooks === undefined || !hooks.startsWith('/')) return true
-  const configured = await $.process.run(['git', '-C', dir, 'config', '--get-regexp', '^hook\\.'], { timeoutMs: 10_000 }).catch(() => undefined)
-  if (configured === undefined || configured.exitCode !== 1) return true
-  for (const name of COMMIT_HOOKS) {
-    if (await $.fs.exists(`${hooks}/${name}`).catch(() => true)) return true
-  }
-  return false
-}
-
-async function recordGreenCommit($: EngineInterface, dir: string, before: string | undefined): Promise<void> {
-  const green = await read($, greenTree)
-  const top = await gitOut($, dir, ['rev-parse', '--show-toplevel'])
-  const [sha = '', tree = '', ...parents] = (await gitOut($, dir, ['show', '-s', '--no-show-signature', '--format=%H %T %P', 'HEAD']))?.split(' ') ?? []
-  if (green === null || top !== green.top || tree !== green.tree || !/^[0-9a-f]{40,64}$/.test(sha) || parents.join(' ') !== (before ?? '')) return
-  await update($, greenCommits, held => [...new Set([...held, sha])])
-}
-
-async function freeCommitDirOf($: EngineInterface, line: string): Promise<string | undefined> {
-  const call = requestedCallsOf(line, ['commit', 'push'])?.find(each => each.action === 'commit')
-  return call === undefined ? undefined : call.dir === undefined ? await $.session.cwd() : await projectDirOf($, call.dir)
-}
-
-const PUSH_DEFAULTS: ReadonlySet<string> = new Set(['simple', 'current', 'upstream', 'tracking'])
-
-async function isPlainPushConfig($: EngineInterface, dir: string, remote: string): Promise<boolean> {
-  const pushDefault = await configValueOf($, dir, 'push.default')
-  const refspecs = await $.process
-    .run(['git', '-C', dir, 'config', '--get-all', `remote.${remote}.push`], { timeoutMs: 10_000 })
-    .then(({ exitCode, stdout }) => (exitCode === 1 ? '' : exitCode === 0 ? stdout.trim() : undefined), () => undefined)
-  const isOff = (value: string | null | undefined): boolean => value === null || (value !== undefined && REBASE_OFF_VALUES.has(value.toLowerCase()))
-  if (pushDefault === undefined || (pushDefault !== null && !PUSH_DEFAULTS.has(pushDefault.toLowerCase()))) return false
-  if (refspecs !== '') return false
-  if (!(await isNoRecursion($, dir, 'push.recurseSubmodules')) || !(await isNoRecursion($, dir, 'submodule.recurse'))) return false
-  return isOff(await configValueOf($, dir, `remote.${remote}.mirror`))
-}
-
-const NO_RECURSION: ReadonlySet<string> = new Set(['no', 'false'])
-
-async function isNoRecursion($: EngineInterface, dir: string, key: string): Promise<boolean> {
-  const value = await configValueOf($, dir, key)
-  return value === null || (value !== undefined && NO_RECURSION.has(value.toLowerCase()))
-}
-
-async function isFreeLine($: EngineInterface, line: string, writes: Writes, commit: Commit | undefined, isGreenOnly = false, sent: string[] = []): Promise<boolean> {
-  if (writes.commits > 1 || (writes.commits === 1 && (commit === undefined || commit.args === null || isAllOf(commit.args)))) return false
-  const calls = requestedCallsOf(line, ['commit', 'push'])
-  if (calls === undefined || (writes.commits > 0 && (await read($, greenTree)) === null)) return false
-  const isCombined = calls.some(call => call.action === 'commit') && calls.some(call => call.action === 'push')
-  let isAfterCommit = false
-  for (const call of calls) {
-    if (call.action !== 'commit' && call.action !== 'push') return false
-    const dir = call.dir === undefined ? await $.session.cwd() : await projectDirOf($, call.dir)
-    if (dir === undefined) return false
-    if (call.action === 'commit') {
-      if (!(await isGreenAt($, dir)) || (isCombined && (await hasCommitHooks($, dir)))) return false
-      isAfterCommit = true
-    } else if (!(await isFreePushAt($, dir, call.remote, call.ref, isAfterCommit, isGreenOnly, sent))) return false
+async function isOrdinaryShapeAt($: EngineInterface, call: PushCall): Promise<boolean> {
+  const dir = call.dir ?? (await $.session.cwd())
+  const run = (args: readonly string[]) => $.process.run(['git', '-C', dir, ...args], { timeoutMs: 10_000 }).catch(() => undefined)
+  if (await widensPushAt($, dir)) return false
+  if (call.remote !== undefined && (await run(['remote', 'get-url', '--push', call.remote]))?.exitCode !== 0) return false
+  if (!(await isPinnedPushAt($, dir, call.remote))) return false
+  for (const ref of call.refs) {
+    if (ref === 'HEAD') continue
+    const name = ref.replace(/^refs\/heads\//, '')
+    if (name.startsWith('refs/')) return false
+    if ((await run(['show-ref', '--verify', '--quiet', `refs/heads/${name}`]))?.exitCode !== 0) return false
+    if ((await run(['show-ref', '--verify', '--quiet', `refs/tags/${name}`]))?.exitCode !== 1) return false
   }
   return true
 }
 
-async function isAgentFreeLine($: EngineInterface, line: string, agentId: string | undefined, sessionAttended: boolean | undefined): Promise<boolean> {
-  if (agentId === undefined || sessionAttended !== true || (await $.env.get('WORKBENCH_DEV_TEAM_PIPELINE')) === '1' || (await read($, turnScheduled))) return false
-  if ((await $.workbench.callerLane({ agentId }).catch(() => undefined)) !== 'sub-agent') return false
-  const { writes, commit } = readLine(line)
-  if (writes.commits + writes.pushes === 0) return false
-  if ((await read($, greenTree)) === null && (await read($, greenCommits)).length === 0) return false
-  const others = releaseCountOf(line) + mergesOf(line).local.length + mergesOf(line).pr + rewritesOf(line) + aliasSetsOf(line) + apiWritesOf(line).length
-  return others === 0 && isFreeLine($, line, writes, commit, true)
+async function isPinnedPushAt($: EngineInterface, dir: string, remote: string | undefined): Promise<boolean> {
+  const branch = remote === undefined ? await gitOut($, dir, ['symbolic-ref', '--short', '-q', 'HEAD']) : undefined
+  const pushed = branch === undefined ? undefined : await gitOut($, dir, ['for-each-ref', '--format=%(push:remotename) %(push:remoteref)', `refs/heads/${branch}`])
+  const name = remote ?? pushed?.split(' ')[0]
+  if (name === undefined || name === '' || name.includes('/')) return false
+  const repo = await pinRemotes($, dir)
+  const urls = (await gitOut($, dir, ['remote', 'get-url', '--push', '--all', name]))?.split('\n').map(url => url.trim())
+  const pinned = repo === undefined ? undefined : (await read($, remoteUrls))[remoteKeyOf(repo, name)]
+  return pinned !== undefined && pinned !== '' && urls !== undefined && urls.length > 0 && urls.every(url => url === pinned)
+}
+
+async function followsTagsAt($: EngineInterface, dir: string): Promise<boolean | undefined> {
+  const value = await configValueOf($, dir, 'push.followTags')
+  return value === undefined ? undefined : value !== null && !MIRROR_OFF.has(value.toLowerCase())
+}
+
+const NO_RECURSION: ReadonlySet<string> = new Set(['false', 'no', 'off', '0', 'check'])
+
+async function recursesAt($: EngineInterface, dir: string): Promise<boolean> {
+  for (const key of ['push.recurseSubmodules', 'submodule.recurse']) {
+    const value = await configValueOf($, dir, key)
+    if (value === undefined || (value !== null && !NO_RECURSION.has(value.toLowerCase()))) return true
+  }
+  return false
+}
+
+async function namesTagAt($: EngineInterface, dir: string, refs: readonly string[]): Promise<boolean> {
+  for (const ref of refs) {
+    const source = ref.replace(/^\+/, '').split(':')[0] ?? ''
+    if (source === '' || source === 'HEAD') continue
+    if ((await gitOut($, dir, ['rev-parse', '--verify', '--quiet', '--symbolic-full-name', source]))?.startsWith('refs/tags/')) return true
+    if ((await gitOut($, dir, ['cat-file', '-t', source])) === 'tag') return true
+    if (source.startsWith('refs/')) continue
+    const has = async (kind: string) => (await $.process.run(['git', '-C', dir, 'show-ref', '--verify', '--quiet', `refs/${kind}/${source}`], { timeoutMs: 10_000 }).catch(() => undefined))?.exitCode
+    const [tag, branch] = [await has('tags'), await has('heads')]
+    if (tag === 0 && branch === 1) return true
+  }
+  return false
+}
+
+type FollowedTags = readonly string[] | undefined | 'submodules'
+
+const followedRefusalOf = (tags: FollowedTags): string | undefined =>
+  tags === 'submodules' ? SUBMODULE_TAGS_REFUSAL : tags === undefined || tags.length > 0 ? followTagsRefusalOf(tags) : undefined
+
+const BESIDE_PUSH: ReadonlySet<string> = new Set(['add', 'commit', 'status', 'push', 'config'])
+const BESIDE_COMMANDS: ReadonlySet<string> = new Set(['cd'])
+const TAG_SENDERS: ReadonlySet<string> = new Set(['send-pack', 'http-push'])
+const BUILTIN_GIT: ReadonlySet<string> = new Set([
+  'add', 'am', 'annotate', 'apply', 'archive', 'bisect', 'blame', 'branch', 'bundle', 'cat-file', 'check-ignore', 'checkout', 'cherry', 'cherry-pick',
+  'clean', 'clone', 'commit', 'config', 'count-objects', 'describe', 'diff', 'diff-tree', 'fetch', 'for-each-ref', 'format-patch', 'fsck', 'gc', 'grep',
+  'hash-object', 'help', 'init', 'log', 'ls-files', 'ls-remote', 'ls-tree', 'merge', 'merge-base', 'mv', 'name-rev', 'notes', 'pull', 'push', 'range-diff',
+  'rebase', 'reflog', 'remote', 'reset', 'restore', 'rev-list', 'rev-parse', 'revert', 'rm', 'shortlog', 'show', 'show-ref', 'sparse-checkout', 'stash',
+  'status', 'submodule', 'switch', 'symbolic-ref', 'tag', 'update-index', 'update-ref', 'var', 'verify-commit', 'verify-tag', 'version', 'worktree', 'write-tree',
+])
+const API_FIELDS = /^(-f|-F|--field|--raw-field|--input)(=|$)/
+const WRITE_METHOD = /^(POST|PATCH|PUT|DELETE)$/i
+
+const isTagApiWrite = (words: readonly string[]): boolean => {
+  const isTagTarget = words.some(word => /(^|\/)git\/tags\b/.test(word)) || (words.some(word => /(^|\/)git\/refs\b/.test(word)) && words.some(word => word.includes('refs/tags')))
+  const isWrite = words.some(
+    (word, at) =>
+      API_FIELDS.test(word) ||
+      ((word === '-X' || word === '--method') && WRITE_METHOD.test(words[at + 1] ?? '')) ||
+      /^(-X|--method=)(POST|PATCH|PUT|DELETE)$/i.test(word),
+  )
+  return isTagTarget && isWrite
+}
+
+async function isTagSourceAt($: EngineInterface, dir: string, ref: string): Promise<boolean> {
+  const source = ref.replace(/^\+/, '').split(':')[0] ?? ''
+  if (source === 'HEAD') return false
+  const name = source.replace(/^refs\/heads\//, '')
+  if (name === '' || name.startsWith('refs/')) return true
+  if ((await $.process.run(['git', '-C', dir, 'show-ref', '--verify', '--quiet', `refs/heads/${name}`], { timeoutMs: 10_000 }).catch(() => undefined))?.exitCode !== 0) return true
+  return namesTagAt($, dir, [source])
+}
+
+async function unattendedRefusalOf($: EngineInterface, line: string, isLineOnly = false): Promise<string | undefined> {
+  const { statements } = parseShell(line)
+  const cwd = await $.session.cwd()
+  for (const st of statements) {
+    if (st.name === 'git-send-pack' || st.name === 'git-http-push') return UNATTENDED_PUSH_REFUSAL
+    if (st.name === 'gh' && st.args[st.subcommandAt] === 'api' && isTagApiWrite(st.args)) return UNATTENDED_PUSH_REFUSAL
+    if (st.name !== 'git' || st.subcommandAt < 0) continue
+    const sub = (st.args[st.subcommandAt] ?? '').toLowerCase()
+    if (TAG_SENDERS.has(sub)) return UNATTENDED_PUSH_REFUSAL
+    if (BUILTIN_GIT.has(sub)) continue
+    const globals = st.args.slice(0, st.subcommandAt)
+    const at = globals.indexOf('-C')
+    const dir = at === -1 ? cwd : (globals[at + 1] ?? '')
+    if (!dir.startsWith('/')) return UNATTENDED_PUSH_REFUSAL
+    const alias = await $.process.run(['git', '-C', dir, 'config', '--get', `alias.${sub}`], { timeoutMs: 10_000 }).catch(() => undefined)
+    if (alias === undefined || alias.exitCode !== 1) return UNATTENDED_PUSH_REFUSAL
+  }
+  const pushes = pushStatementsOf(line)
+  if (isLineOnly || pushes.length === 0) return undefined
+  const isBeside = (st: (typeof statements)[number]): boolean =>
+    BESIDE_COMMANDS.has(st.name) || (st.name === 'git' && st.subcommandAt >= 0 && BESIDE_PUSH.has((st.args[st.subcommandAt] ?? '').toLowerCase()))
+  if (changesConfigOf(line) || !statements.every(isBeside)) return UNATTENDED_PUSH_REFUSAL
+  const steps = readLine(line).dir
+  const shared = pushes.length === 1 ? dirOf(steps, cwd, await $.env.get('HOME')) : steps !== undefined && steps !== null && steps.length === 0 ? cwd : undefined
+  for (const push of pushes) {
+    if (push.isResetCounted) return BRANCH_RESET_REFUSAL
+    if (push.isLocal) return UNATTENDED_PUSH_REFUSAL
+    const dir = push.own === null ? undefined : (push.own ?? shared)
+    const { call } = push
+    if (dir === undefined || call === undefined || push.isTagPush || push.isRecursing) return UNATTENDED_PUSH_REFUSAL
+    if (call.remote !== undefined && (await $.process.run(['git', '-C', dir, 'remote', 'get-url', '--push', call.remote], { timeoutMs: 10_000 }).catch(() => undefined))?.exitCode !== 0) return UNATTENDED_PUSH_REFUSAL
+    for (const ref of call.refs) {
+      if (await isTagSourceAt($, dir, ref)) return UNATTENDED_PUSH_REFUSAL
+    }
+    if (call.isNoRecurse !== true && (await recursesAt($, dir))) return UNATTENDED_PUSH_REFUSAL
+    if (await widensPushAt($, dir)) return UNATTENDED_PUSH_REFUSAL
+  }
+  return undefined
+}
+
+async function tagRefusalOf($: EngineInterface, line: string, isGated: boolean): Promise<string | undefined> {
+  const pushes = pushStatementsOf(line)
+  const cwd = await $.session.cwd()
+  const steps = readLine(line).dir
+  const shared = pushes.length === 1 ? dirOf(steps, cwd, await $.env.get('HOME')) : steps !== undefined && steps !== null && steps.length === 0 ? cwd : undefined
+  if (!isGated && pushes.length > 0 && changesConfigOf(line)) return CONFIG_LINE_REFUSAL
+  for (const push of pushes) {
+    const dir = push.own === null ? undefined : (push.own ?? shared)
+    const isTagPush = push.isTagPush || (dir !== undefined && push.call !== undefined && (await namesTagAt($, dir, push.call.refs)))
+    if (isTagPush) {
+      if (!isGated) return TAG_PUSH_REFUSAL
+      continue
+    }
+    if (dir === undefined) {
+      if (!isGated && (push.call === undefined || push.call.refs.length === 0 || push.call.refs.some(ref => ref.replace(/^\+/, '').split(':')[0] !== 'HEAD'))) return UNPLACED_TAG_REFUSAL
+      if (push.isTagless && push.call?.isNoRecurse === true) continue
+      return push.isTagless ? SUBMODULE_TAGS_REFUSAL : followTagsRefusalOf(undefined)
+    }
+    if (!isGated && push.call !== undefined && (await widensPushAt($, dir))) return CONFIGURED_PUSH_REFUSAL
+    if (push.call === undefined) {
+      if ((await followsTagsAt($, dir)) === false) continue
+      return push.isRecursing ? SUBMODULE_TAGS_REFUSAL : followTagsRefusalOf(undefined)
+    }
+    const refusal = followedRefusalOf(await followedTagsAt($, { ...push.call, dir }))
+    if (refusal !== undefined) return refusal
+  }
+  return undefined
+}
+
+async function followedTagsAt($: EngineInterface, call: PushCall): Promise<FollowedTags> {
+  const dir = call.dir ?? (await $.session.cwd())
+  const follows = await followsTagsAt($, dir)
+  if (follows === false) return []
+  if (call.isNoRecurse !== true && (await recursesAt($, dir))) return 'submodules'
+  if (call.isNoFollowTags === true) return []
+  if (follows === undefined) return undefined
+  const branch = await gitOut($, dir, ['symbolic-ref', '--short', '-q', 'HEAD'])
+  const own = (name: string) => `refs/heads/${name}:refs/heads/${name}`
+  let remote = call.remote
+  let specs: string[]
+  if (call.refs.length === 0) {
+    if (branch === undefined || (await configValueOf($, dir, 'push.default'))?.toLowerCase() === 'matching') return undefined
+    const [target = '', remoteRef = ''] = (await gitOut($, dir, ['for-each-ref', '--format=%(push:remotename) %(push:remoteref)', `refs/heads/${branch}`]))?.split(' ') ?? []
+    remote = remote ?? target
+    specs = [remoteRef !== '' && remote === target ? `refs/heads/${branch}:${remoteRef}` : own(branch)]
+  } else {
+    const sources = call.refs.map(ref => ref.split(':')[0])
+    if ((sources.includes('HEAD') && branch === undefined) || sources.some(source => source === undefined || (source.startsWith('refs/') && !source.startsWith('refs/heads/')))) return undefined
+    const full = (name: string) => (name === 'HEAD' ? `refs/heads/${branch}` : name.startsWith('refs/') ? name : `refs/heads/${name}`)
+    specs = call.refs.map(ref => {
+      const [source = '', target] = ref.split(':')
+      return target === undefined ? own(full(source).replace(/^refs\/heads\//, '')) : `${full(source)}:${full(target === 'HEAD' ? source : target)}`
+    })
+  }
+  if (remote === undefined || remote === '') return undefined
+  const dry = await $.process.run(dryRunArgvOf(dir, remote, specs), { env: { GIT_TERMINAL_PROMPT: '0' }, timeoutMs: 30_000 }).catch(() => undefined)
+  return dry === undefined || dry.exitCode !== 0 ? undefined : followedTagsOf(dry.stdout, specs)
+}
+
+type PushReading = 'none' | 'ordinary' | 'other' | { refusal: string }
+
+async function pushReadingOf($: EngineInterface, calls: readonly RequestedCall[] | undefined): Promise<PushReading> {
+  const pushes = calls?.filter((call): call is PushCall => call.action === 'push')
+  if (pushes === undefined) return 'other'
+  if (pushes.length === 0) return 'none'
+  for (const call of pushes) {
+    if (!(await isOrdinaryShapeAt($, call))) return 'other'
+  }
+  for (const call of pushes) {
+    const refusal = followedRefusalOf(await followedTagsAt($, call))
+    if (refusal !== undefined) return { refusal }
+  }
+  return 'ordinary'
+}
+
+const isOrdinaryPushAt = async ($: EngineInterface, call: PushCall): Promise<boolean> => (await pushReadingOf($, [call])) === 'ordinary'
+
+async function isPlainLine($: EngineInterface, line: string): Promise<boolean> {
+  const calls = requestedCallsOf(line, ['commit', 'push'])
+  if (calls === undefined) return false
+  const reading = await pushReadingOf($, calls)
+  return reading === 'none' || reading === 'ordinary'
 }
 
 async function unreadRefusalOf($: EngineInterface, line: string, agentId: string | undefined, sessionAttended: boolean | undefined): Promise<string | undefined> {
@@ -1130,19 +1189,21 @@ async function isApprovedLine($: EngineInterface, line: string, request: readonl
 
 async function isApprovedCall($: EngineInterface, call: RequestedCall, request: readonly Action[]): Promise<boolean> {
   if (call.action === 'release' || call.action === 'merge') return (await $.env.get('GH_REPO')) === undefined
-  if (call.action === 'commit') return true
+  if (call.action === 'commit' || (await isOrdinaryPushAt($, call))) return true
   const dir = call.dir === undefined ? await $.session.cwd() : await projectDirOf($, call.dir)
   if (dir === undefined) return false
-  if (call.ref === undefined) return true
+  if (call.remote === undefined) return true
+  const [ref] = call.refs
+  if (ref === undefined || call.refs.length > 1) return false
   const git = (args: string[]) =>
     $.process
       .run(['git', '-C', dir, ...args], { timeoutMs: 10_000 })
       .then(({ exitCode, stdout }) => (exitCode === 0 && stdout.trim() !== '' ? stdout.trim() : undefined), () => undefined)
   const branch = await git(['symbolic-ref', '--short', '-q', 'HEAD'])
   if (branch === undefined || call.remote !== ((await git(['config', '--get', `branch.${branch}.remote`])) ?? (await defaultRemoteOf(git)))) return false
-  if (call.ref === branch || call.ref === `refs/heads/${branch}`) return true
+  if (ref === branch || ref === `refs/heads/${branch}`) return true
   if (!request.includes('release')) return false
-  const tagged = await git(['rev-parse', '--verify', '-q', `refs/tags/${call.ref.replace(/^refs\/tags\//, '')}^{commit}`])
+  const tagged = await git(['rev-parse', '--verify', '-q', `refs/tags/${ref.replace(/^refs\/tags\//, '')}^{commit}`])
   return tagged !== undefined && tagged === (await git(['rev-parse', '--verify', '-q', 'HEAD']))
 }
 
@@ -1161,21 +1222,6 @@ async function projectDirOf($: EngineInterface, path: string): Promise<string | 
   if (repo === undefined) return undefined
   if (isInScope(real, [project, repo.top])) return real
   return (await repoOf($, real))?.common === repo.common ? real : undefined
-}
-
-async function treeRefusalOf($: EngineInterface, commit: Commit | undefined, toolUseId: string | undefined): Promise<string | undefined> {
-  if (commit === undefined || commit.args === null) return UNREAD_TREE_REFUSAL
-  const dir = dirOf(commit.dir, await $.session.cwd(), await $.env.get('HOME'))
-  if (dir === undefined) return UNREAD_TREE_REFUSAL
-  const status = await $.process
-    .run(['git', '-C', dir, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], { timeoutMs: 10_000 })
-    .then(({ exitCode, stdout, isStdoutTruncated }) => (exitCode === 0 && !isStdoutTruncated ? stdout : undefined), () => undefined)
-  if (status === undefined) return UNREAD_TREE_REFUSAL
-  const leftOut = leftOutOf(status, isAllOf(commit.args))
-  if (leftOut.length === 0) return undefined
-  const shown = await $.session.messages({ as: 'api' }).then(messages => shownTextOf(messages, toolUseId), () => undefined)
-  const unnamed = unnamedOf(leftOut, shown ?? '')
-  return unnamed.length === 0 ? undefined : leftOutRefusal(unnamed)
 }
 
 type VaultCall = Record<string, unknown> & { path?: unknown }
@@ -2397,9 +2443,21 @@ export const register: Register = on => {
     if (release !== undefined) return { deny: release }
     const unread = e.tool === 'Bash' ? await unreadRefusalOf($, e.command, e.agentId, sessionAttended).catch(() => GUARD_FAILED) : undefined
     if (unread !== undefined) return { deny: unread }
-    const isAgentFree = e.tool === 'Bash' && (await isAgentFreeLine($, e.command, e.agentId, sessionAttended).catch(() => false))
-    const guarded = e.tool === 'Bash' ? await commitGuardOf($, e.command, e.agentId, sessionAttended, isAgentFree).catch(() => FAILED_REFUSAL.deny) : undefined
+    const pushReading: PushReading = e.tool === 'Bash' ? await pushReadingOf($, plainCallsOf(e.command, 'push')).catch(() => 'other' as const) : 'none'
+    if (typeof pushReading === 'object') return { deny: pushReading.refusal }
+    const isPlainFree = e.tool === 'Bash' && (pushReading === 'none' || pushReading === 'ordinary') && plainCallsOf(e.command, 'commit') !== undefined
+    const guarded = e.tool === 'Bash' ? await commitGuardOf($, e.command, e.agentId, sessionAttended, isPlainFree).catch(() => FAILED_REFUSAL.deny) : undefined
     if (guarded !== undefined) return { deny: guarded }
+    const isGatedLane = e.tool === 'Bash' && (await isCommitGated($, sessionAttended, e.agentId))
+    const tagged = e.tool === 'Bash' && pushReading === 'other' ? await tagRefusalOf($, e.command, isGatedLane).catch(() => followTagsRefusalOf(undefined)) : undefined
+    if (tagged !== undefined) return { deny: tagged }
+    const isSubAgent = e.tool === 'Bash' && !isGatedLane && (await isSubAgentCaller($, e.agentId))
+    const isUnattendedSession = sessionAttended !== true || (await $.env.get('WORKBENCH_DEV_TEAM_PIPELINE')) === '1'
+    const unattended =
+      e.tool === 'Bash' && !isGatedLane && (!isSubAgent || isUnattendedSession)
+        ? await unattendedRefusalOf($, e.command, isSubAgent).catch(() => UNATTENDED_PUSH_REFUSAL)
+        : undefined
+    if (unattended !== undefined) return { deny: unattended }
     const suite = e.tool === 'Bash' ? await suiteRefusalOf($, e.command, e.agentId, sessionAttended).catch(() => GUARD_FAILED) : undefined
     if (suite !== undefined) return { deny: suite }
     if (e.tool === 'Bash') await repairBeforeGit($, e.command, sessionAttended === true).catch(() => undefined)
@@ -2453,18 +2511,6 @@ export const register: Register = on => {
       const aliases = aliasSetsOf(e.command)
       const apiWrites = apiWritesOf(e.command)
       const apiIntoDefault = apiWrites.length === 0 ? 0 : await apiWritesIntoDefault($, apiWrites)
-      const runFree = async () => {
-        const { writes, commit } = readLine(e.command)
-        const treeRefusal = isAgentFree && writes.commits === 1 ? await treeRefusalOf($, commit, e.tool_use_id) : undefined
-        if (treeRefusal !== undefined) return { deny: treeRefusal }
-        if (subject !== undefined) return { deny: subject }
-        const commitDir = writes.commits === 1 ? await freeCommitDirOf($, e.command) : undefined
-        const before = commitDir === undefined ? undefined : await gitOut($, commitDir, ['rev-parse', '--verify', '--quiet', 'HEAD'])
-        const result = await next(e)
-        if (commitDir !== undefined) await recordGreenCommit($, commitDir, before).catch(() => undefined)
-        return withScanRecall($, 'Bash', e.command, e.agentId, result)
-      }
-      if (isAgentFree) return runFree()
       if (!(await isCommitGated($, sessionAttended, e.agentId))) {
         const agentMerges = mergesOf(e.command)
         if ((await mergesIntoDefault($, agentMerges.local)) > 0) {
@@ -2494,21 +2540,19 @@ export const register: Register = on => {
         }
         return withScanRecall($, 'Bash', e.command, e.agentId, await next(e))
       }
-      const { writes, dir: steps, commit } = readLine(e.command)
+      const { writes, dir: steps } = readLine(e.command)
       const releases = releaseCountOf(e.command)
       const merges = mergesOf(e.command)
       const approval = await read($, commitApproval)
       const isHeadPick = approval !== 'none' && ['push', 'rewrite'].includes(approval.action) && approval.line !== e.command
       if (isHeadPick && movesHead(e.command)) return { deny: MOVE_REFUSAL }
-      if (writes.pushes + releases + merges.local.length + merges.pr + rewrites + aliases + apiIntoDefault === 0) {
+      const pushes = pushReading === 'ordinary' ? 0 : writes.pushes
+      if (pushes + releases + merges.local.length + merges.pr + rewrites + aliases + apiIntoDefault === 0) {
         if (subject !== undefined) return { deny: subject }
-        return writes.commits > 0 ? runFree() : withScanRecall($, 'Bash', e.command, e.agentId, await next(e))
+        return withScanRecall($, 'Bash', e.command, e.agentId, await next(e))
       }
-      const isFreeShape = releases + merges.local.length + merges.pr + rewrites + aliases + apiIntoDefault === 0
-      const sent: string[] = []
-      if (isFreeShape && (await isFreeLine($, e.command, writes, commit, false, sent).catch(() => false))) return runFree()
       const intoDefault = merges.pr + (await mergesIntoDefault($, merges.local)) - (await catchUpsIntoDefault($, catchUpsOf(e.command)))
-      const committed = { commits: 0, pushes: writes.pushes }
+      const committed = { commits: 0, pushes }
       const rebases = await rebasingPullsOf($, pullRebasesOf(e.command))
       const picked = await pickedReleaseOf($, approval, e.command)
       const counts = { writes: committed, releases, merges: intoDefault, rewrites: rewrites + rebases, aliases, apiWrites: apiIntoDefault, isApart: rebases > 0 }
@@ -2539,7 +2583,7 @@ export const register: Register = on => {
         const canAsk = (await read($, turnAttended)) || (isReleaseOnly && sessionAttended === true)
         const first = gate.missing[0] as Gated
         if (!canAsk) return { deny: first === 'rewrite' ? rewriteRefusalOf([...rewriteKindsOf(e.command), ...(rebases > 0 ? (['history'] as const) : [])]) : GATED_REFUSALS[first] }
-        return { deny: await askRefusal($, gate.missing, e.command, dir ?? (await $.session.cwd()), rebases > 0, sent) }
+        return { deny: await askRefusal($, gate.missing, e.command, dir ?? (await $.session.cwd()), rebases > 0) }
       }
       const before = isPaid && dir !== undefined ? await refsOf($, dir) : undefined
       const result = await (isLinePaid ? next(e).finally(() => update($, commitApproval, () => 'none' as const)) : next(e))
@@ -2645,50 +2689,6 @@ export const register: Register = on => {
     return e.tool !== 'Bash' || command === undefined ? next(e) : ledgerCall($, e, command, next as (e: never) => Promise<ToolCallResult>)
   }).catch(($, e, next) => (next.called || e.tool !== 'Bash' || ledgerCommandOf(parseShell(e.command)) === undefined ? next(e) : { deny: GUARD_FAILED }))
 
-  on('tool.call', { tool: /^Bash$/ }, async ($, e, next) => {
-    if (e.tool !== 'Bash' || e.agentId === undefined || sessionAttended !== true) return next(e)
-    const runner = (await read($, suiteRunners)).find(each => each.id === e.agentId)
-    if (runner === undefined) return next(e)
-    const cwd = await $.session.cwd()
-    const declared = await committedPartsAt($, cwd).catch(() => 'blocked' as const)
-    const parts = typeof declared === 'string' ? undefined : declared.parts
-    const part = parts === undefined ? undefined : partOf(e.command, cwd, parts)
-    const { home, pluginRoots } = await suiteRootsOf($)
-    const isWholeLine =
-      part === undefined &&
-      (declared === 'none'
-        ? await isWholeRun(e.command, cwd, home, pluginRoots, path => scriptAt($, path))
-        : typeof declared !== 'string' && declared.whole !== undefined && partOf(e.command, cwd, [declared.whole]) !== undefined)
-    if (part === undefined && !isWholeLine) return next(e)
-    await update($, greenTree, () => null)
-    const tree = e.run_in_background === true ? undefined : await treeAt($, cwd, false)
-    const before = tree?.top === cwd ? tree : undefined
-    const held = await read($, greenParts)
-    if (part === undefined || before === undefined || held === null || held.top !== before.top || held.tree !== before.tree || held.root !== runner.root) await update($, greenParts, () => null)
-    const result = await next(e)
-    const output = result.result as { backgroundTaskId?: unknown } | undefined
-    const isClean = before !== undefined && result.deny === undefined && result.isError !== true && output?.backgroundTaskId === undefined
-    const after = isClean ? await treeAt($, cwd, false) : undefined
-    const green = after !== undefined && after.top === before?.top && after.tree === before.tree ? after : undefined
-    if (part === undefined || parts === undefined) {
-      if (green !== undefined) await update($, greenTree, () => green)
-      return result
-    }
-    if (green === undefined) {
-      await update($, greenParts, () => null)
-      return result
-    }
-    let isWhole = false
-    await update($, greenParts, kept => {
-      const isSame = kept !== null && kept.root === runner.root && kept.top === green.top && kept.tree === green.tree
-      const passed = [...new Set([...(isSame ? kept.passed : []), part])]
-      isWhole = parts.every(each => passed.includes(each))
-      return isWhole ? null : { ...green, root: runner.root, passed }
-    })
-    if (isWhole) await update($, greenTree, () => green)
-    return result
-  }).catch(($, e, next) => next(e))
-
   on('tool.call', { tool: /^(mcp__.+|Bash|Read|WebFetch)$/ }, async ($, e, next) => {
     const key = callerKeyOf(e.agentId, e.tool)
     const isOutward = isOutwardTool(e.tool) || (isMcpTool(e.tool) && isFinalDescription(await toolDescriptionOf($, e.tool)))
@@ -2748,10 +2748,8 @@ export const register: Register = on => {
     if (result.decision !== undefined) return result
     if (e.agent_id !== undefined) {
       const line = (e.tool_input as { command?: unknown } | null | undefined)?.command
-      if (e.tool_name !== 'Bash' || typeof line !== 'string' || !(await isAgentFreeLine($, line, e.agent_id, sessionAttended).catch(() => false))) return result
-      const { writes, commit } = readLine(line)
-      const isTreeWhole = writes.commits === 0 || (await treeRefusalOf($, commit, undefined).catch(() => GUARD_FAILED)) === undefined
-      return isTreeWhole ? { ...result, decision: { behavior: 'allow' } } : result
+      const isPlain = e.tool_name === 'Bash' && typeof line === 'string' && (await isPlainLine($, line).catch(() => false))
+      return isPlain ? { ...result, decision: { behavior: 'allow' } } : result
     }
     if (e.tool_name === 'Write' || e.tool_name === 'Edit') {
       return (await isPlanFile($, e.tool_input).catch(() => false)) ? { ...result, decision: { behavior: 'allow' } } : result
@@ -2761,9 +2759,9 @@ export const register: Register = on => {
     if (typeof command !== 'string') return result
     const approval = await read($, commitApproval)
     if (approval !== 'none' && picksLine(approval, command, await pickedReleaseOf($, approval, command))) return { ...result, decision: { behavior: 'allow' } }
+    if (await isPlainLine($, command).catch(() => false)) return { ...result, decision: { behavior: 'allow' } }
     if (!(await isCommitGated($, sessionAttended, undefined))) return result
-    const { writes, commit } = readLine(command)
-    if (await isFreeLine($, command, writes, commit).catch(() => false)) return { ...result, decision: { behavior: 'allow' } }
+    const { writes } = readLine(command)
     const picked: Action[] = writes.pushes > 1 || approval === 'none' || approval.line !== undefined || approval.release !== undefined ? [] : [approval.action as Action]
     const approved = [...new Set<Action>(['commit', ...(await read($, turnRequest)), ...picked])]
     return (await isApprovedLine($, command, approved)) ? { ...result, decision: { behavior: 'allow' } } : result
@@ -2954,9 +2952,6 @@ export const register: Register = on => {
       await update($, cache, () => EMPTY_CACHE)
       await update($, replyRows, () => null)
       await update($, commitApproval, () => 'none' as const)
-      await update($, greenTree, () => null)
-      await update($, greenParts, () => null)
-      await update($, greenCommits, () => [])
       await update($, turnRequest, () => [])
       await update($, turnIntent, () => null)
       await update($, capture, () => ({ turns: 0, hasFired: false, written: [] }))

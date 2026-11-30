@@ -10,6 +10,7 @@ import {
   MOVE_REFUSAL,
   ONE_REFUSAL,
   PUSH_REFUSAL,
+  followTagsRefusalOf,
   bindingRefusalOf,
   bundleRefusalOf,
   catchUpsOf,
@@ -103,14 +104,15 @@ async function session($: Engine, text = 'my review is done'): Promise<void> {
 
 const gitRuns = (b: Bench) => b.runs.filter(argv => argv[0] === 'git')
 
-describe('AC1: a main-session commit runs with no question, and a push still needs its own approval', () => {
-  test('with no request and no pick, a commit runs, and a push is refused with a reason to ask first', async ($, on) => {
+describe('AC1: a main-session commit runs with no question, a push that is no ordinary push needs its own approval, and a pick covers one', () => {
+  test('with no request and no pick, a commit runs, and such a push is refused with a reason to ask first', async ($, on) => {
     const b = bench(on)
     await session($)
     expect(await bash($, b, 'git commit -m "feat: ✨ Add the gate."')).toBeUndefined()
     expect(await bash($, b, 'git commit -m "fix: 🐛 One more."')).toBeUndefined()
     expect(await bash($, b, 'git push origin main')).toMatch(DECLINED.push)
-    expect(PUSH_REFUSAL).toContain('approves no push')
+    expect(PUSH_REFUSAL).toContain('it is no ordinary push')
+    expect(PUSH_REFUSAL).toContain('An ordinary push runs with no approval')
     expect(PUSH_REFUSAL).toContain('of its own')
     expect(PUSH_REFUSAL).not.toMatch(/push of that commit/)
   })
@@ -257,13 +259,13 @@ describe('AC1: a main-session commit runs with no question, and a push still nee
     expect(await bash($, b, 'git push')).toMatch(DECLINED.push)
   })
 
-  test('a directory the reader cannot follow reads no refs, so a picked push there is refused', async ($, on) => {
+  test('a directory the reader cannot follow is refused, and a plain push in the session directory still runs', async ($, on) => {
     const b = bench(on)
     await session($)
     await pushPick($, b)
     b.runs.length = 0
-    expect(await bash($, b, 'git -C "$(git rev-parse --show-toplevel)" push')).toContain('a branch the gate cannot read')
-    expect(await bash($, b, 'git push')).toMatch(DECLINED.push)
+    expect(await bash($, b, 'git -C "$(git rev-parse --show-toplevel)" push')).toBe(followTagsRefusalOf(undefined))
+    expect(await bash($, b, 'git push')).toBeUndefined()
   })
 
   test('every caught push line of the corpus is refused with no pick, and every read is let through', async ($, on) => {
@@ -335,7 +337,8 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
     expect(await bash($, b, 'git merge fix/x')).toBeUndefined()
     expect(await bash($, b, 'git merge fix/y')).toMatch(DECLINED.merge)
     expect(MERGE_ASK_REFUSAL).toContain('his choice')
-    expect(MERGE_ASK_REFUSAL).toContain('before any push of the branch')
+    expect(MERGE_ASK_REFUSAL).not.toContain('push of the branch')
+    expect(MERGE_ASK_REFUSAL).toContain('A commit, a push or a push approval approves no merge.')
     expect(MERGE_ASK_REFUSAL).toContain('A pull request pick approves no merge.')
   })
 
@@ -713,11 +716,12 @@ describe('AC7: only the lanes that commit unattended by design are exempt from t
     })
   }
 
-  test('a sub-agent\'s commit and push meet the commit guard, and its bundled question is let through', async ($, on) => {
+  test('a sub-agent\'s plain commit runs, its push git cannot vouch for meets the commit guard, and its bundled question is let through', async ($, on) => {
     const b = bench(on)
     b.pick = 'A'
     await session($, 'delegate it')
-    expect(await bash($, b, 'git commit -m "fix: 🐛 X."', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
+    expect(await bash($, b, 'git commit -m "fix: 🐛 X."', 'a1')).toBeUndefined()
+    expect(await bash($, b, 'git commit --no-verify -m "fix: 🐛 X."', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
     expect(await bash($, b, 'git push', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
     expect((await $.tool.call(ask([OTHER_QUESTION, PUSH_QUESTION], 'a1'))).deny).toBeUndefined()
   })
@@ -740,6 +744,7 @@ describe('AC7: only the lanes that commit unattended by design are exempt from t
 
   test('the Index pipeline commits, by its session and by its own flag', async ($, on) => {
     const b = bench(on, { env: { HOME, WORKBENCH_DEV_TEAM_PIPELINE: '1' } })
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', branch: 'feature/12', originHead: 'main', originUrl: 'git@github.com:o/r.git' }
     await $.session.start(start())
     await $.prompt.submit(prompt('Item ID: 12'))
     expect(await bash($, b, 'git commit -m "fix: 🐛 X."')).toBeUndefined()
@@ -767,7 +772,8 @@ describe('AC7: only the lanes that commit unattended by design are exempt from t
   test('while the lane is unknown, the guard reads a sub-agent and the question check takes the gate\'s side', async ($, on) => {
     const b = bench(on)
     b.pick = 'Push'
-    expect(await bash($, b, 'git commit -m "fix: 🐛 X."')).toBe(SUBAGENT_REFUSAL.deny)
+    expect(await bash($, b, 'git commit -m "fix: 🐛 X."')).toBeUndefined()
+    expect(await bash($, b, 'git commit --no-verify -m "fix: 🐛 X."')).toBe(SUBAGENT_REFUSAL.deny)
     expect((await $.tool.call(ask([OTHER_QUESTION, PUSH_QUESTION]))).deny).toBe(BUNDLE_REFUSAL)
   })
 })

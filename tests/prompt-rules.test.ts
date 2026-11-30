@@ -499,9 +499,18 @@ describe('the working rules on commits and code comments', () => {
     expect(RULES).not.toContain('It does not change who approves a commit or when.')
   })
 
-  test('a main-session commit, and a merge or pull onto a feature branch, run with no question and no pick', () => {
-    expect(RULES).toContain('In the main session, every `git commit` runs with no question, no request and no pick, on any branch, the default branch included. So does every local `git merge`, and every `git pull` that does not rebase, onto a branch other than the default branch, the landing of a ledger unit branch included. Never ask a commit question, and never wait for a "Commit it" pick.')
-    expect(RULES).toContain('A plain commit line opens no permission prompt: `git commit`, `git commit -m <message>` or `-F <file>`, with `-a` or not, and `git -C <absolute path> commit` in the same forms. Any other form opens the prompt, such as a `-c` option, `--no-verify` or a wrapper. A `commit --amend` is a history rewrite, and it asks as one.')
+  test('a plain commit and an ordinary push in every lane, and a merge or pull onto a feature branch, run with no question and no pick', () => {
+    expect(RULES).toContain('Every plain commit and every ordinary push runs with no question, no request and no pick, on any branch, the default branch included, in every lane: the main session, a sub-agent, a `-p` run, the pipeline and a scheduled tick. Never ask a commit or push question, and never wait for a "Commit it" or "Push" pick.')
+    expect(RULES).toContain('A plain commit is `git commit`, `git commit -m <message>` or `-F <file>`, with `-a` or not, and `git -C <absolute path> commit` in the same forms.')
+    expect(RULES).toContain('An ordinary push is `git push`, with `-u`, `--no-follow-tags` or `--recurse-submodules=no` or not, then an optional configured remote and local branch names or `HEAD`, and `git -C <absolute path> push` in the same forms. It forces nothing, deletes nothing and sends no tag, and no `remote.<name>.mirror` or `remote.<name>.push` setting widens it.')
+    expect(RULES).toContain('Every push URL of its remote is the one the session first saw, so a push to a remote whose URL changed, such as after `git remote set-url`, or that was added after the session started, is no ordinary push. `git -C` into any absolute path stays free.')
+    expect(RULES).toContain('Only GitHub makes tags. With `push.followTags` on, the gate asks git, with a dry run, which annotated tags the push would also send. A push that would send one, or whose tags git cannot name, is refused in every lane. Run the same push again with `--no-follow-tags` right after `push`: it sends no tag and runs with no question.')
+    expect(RULES).toContain('A submodule push follows its own tags, so while `push.followTags` is or may be on, a push that would also push submodules is refused even with `--no-follow-tags`. Add `--recurse-submodules=no` to it.')
+    expect(RULES).toContain('A `-p` run, the pipeline and a scheduled tick are refused every tag push: `--tags`, `--follow-tags`, `refs/tags/...` or a tag name. The main session asks about one as before.')
+    expect(RULES).toContain('There, name the branch you push: a push is refused when a remote push or mirror setting is set, since it can send a tag even beside a named branch, and so is a push the gate cannot place in a repository, through a relative `-C`, a `-c` option or a `cd` it cannot follow, unless it pushes only `HEAD`.')
+    expect(RULES).toContain('A source git resolves to a tag, such as `tags/<name>` or a tag object, is a tag push. A push on a line that also changes git configuration, through `git config`, `git remote`, `export` or an assignment, is no ordinary push in any lane, and those lanes are refused it: run the change and the push as lines of their own.')
+    expect(RULES).toContain('In those lanes a push runs only when the gate reads every source as an existing local branch or `HEAD`, with a configured remote and no option but `-u` or `--set-upstream`, `-q` or `--quiet`, `-v` or `--verbose`, `--no-follow-tags`, `--no-recurse-submodules`, `--recurse-submodules=no` or `=check`, `--verify` or `--no-verify`, `--atomic` or `--no-atomic`, `--progress` or `--no-progress`, `--porcelain`, `-n` or `--dry-run`, `--signed` or `--no-signed`, and `-o` or `--push-option`, on a line that holds nothing else but `git add`, `git commit`, `git status`, a config read or a `cd`. A git alias the gate cannot read, `git send-pack`, `git http-push` and a GitHub API write of a tag are refused there too.')
+    expect(RULES).toContain('A line that holds only plain commits and ordinary pushes opens no permission prompt. Any other form asks in the main session and is refused a sub-agent, such as a `-c` option, `--no-verify`, `--tags`, a tag, a refspec with `:` or a wrapper. A `commit --amend` is a history rewrite, and it asks as one. A push that forces or deletes is refused outright.')
     expect(RULES).toContain('In the main session, a local `git merge`, or a `git pull` that does not rebase, onto a feature branch runs with no question, whatever it merges, a ledger unit branch, a fast-forward, `--squash` and `--no-commit` included. So land a unit branch with a plain line, such as `git merge --squash unit/<name>`, and ask nothing first. A squash landing makes no commit, and the one commit of the task follows the green final suite run.')
     for (const gone of [
       'Work the user did not ask to commit',
@@ -514,12 +523,27 @@ describe('the working rules on commits and code comments', () => {
       'a commit outside a ledger unit worktree',
       'One commit needs no request and no pick',
       'Run no checkout, switch, stash or reset between the pick and the commit.',
+      'In the main session, every `git commit` runs',
+      'Final suite run:` record matters',
+      'green commit',
+      'every commit it sends came from a green run',
+      'a dry-run push to that remote',
+      'records green',
+      'suite-parts',
+      'push.recurseSubmodules',
+      'every push URL of the remote is the one the session first saw',
+      'before any push of it',
+      'Push a feature branch only when',
+      'push only the default branch',
+      'as the green rules above allow',
+      'Without a green record',
+      'leaves any file out',
     ]) expect([gone, RULES.includes(gone)]).toEqual([gone, false])
   })
 
   test('a branch syncs with its own remote by fetch --all, pull and push, never by a rebase or a hand-run merge', () => {
     expect(RULES).toContain('To bring a branch in sync with its own remote, such as after a rejected push, run `git fetch --all`, then `git pull`, then `git push`, each as a line of its own.')
-    expect(RULES).toContain("Do not ask which way to sync. The fetch runs with no question. A pull that does not rebase runs with no question on a feature branch, and on the default branch only when it is the catch-up from that branch's own upstream that the next rule describes. The push runs as the push rules say: a plain push of a feature branch, or of the default branch when every commit it sends came from a green run, with no question, and any other push with a push approval.")
+    expect(RULES).toContain("Do not ask which way to sync. The fetch runs with no question. A pull that does not rebase runs with no question on a feature branch, and on the default branch only when it is the catch-up from that branch's own upstream that the next rule describes. The push is an ordinary push, and it runs with no question.")
     expect(RULES).not.toContain('The push needs a push approval, as every push does.')
     expect(RULES).not.toContain('The fetch and the pull run with no question')
     expect(RULES).toContain('Never rebase to sync a branch, and never run `git merge origin/<branch>` or any other merge by hand for it.')
@@ -531,7 +555,7 @@ describe('the working rules on commits and code comments', () => {
     expect(RULES).toContain('A prompt in which the user asks for a push, a merge or a release, or any mix of them, approves exactly those actions for the turn that prompt opened, in the user\'s own words')
     expect(RULES).toContain('The meaning counts, not the phrase: any wording that asks for the action now approves it, such as "go ahead and push the changes", "ship the new version" or "get this out the door".')
     expect(RULES).toContain('A model reads that meaning only when such an action reaches the commit gate and the wording alone did not approve it, so a prompt never waits for it.')
-    expect(RULES).toContain('A commit request approves no push and no merge into the default branch.')
+    expect(RULES).toContain('A commit request approves no merge into the default branch.')
     expect(RULES).toContain("On the default branch, only a catch-up runs with no question. A catch-up there is a merge, never a rebase, of that branch's own upstream and nothing else, such as `git pull` or `git pull origin main`, with no `-c` option or environment override, on a line whose only other git commands are a plain `git fetch` or a push.")
     expect(RULES).toContain("A pull that would rebase, through `--rebase`, `-r` or the repository's config, is never a catch-up, because the user never rebases.")
     expect(RULES).toContain('On any branch, such a pull, one whose rebase config the gate cannot read, and one whose directory it cannot place without `--no-rebase` is a history rewrite and asks. One that also merges into the default branch needs a merge pick first and then a pick of its line, each asked alone.')
@@ -540,31 +564,18 @@ describe('the working rules on commits and code comments', () => {
     expect(RULES).not.toContain('only from `.` or a path')
     expect(RULES).toContain("A sub-agent's `git merge` or `git pull` that may make a commit is refused whatever it merges, a catch-up merge included.")
     expect(RULES).toContain('Only one with `--ff-only`, `--squash` or `--no-commit` makes no commit, and it runs unless it lands a unit branch.')
-    expect(RULES).toContain('A sub-agent never merges, and commits and pushes only as the green rules above allow.')
+    expect(RULES).toContain('A sub-agent never merges, and commits and pushes only in the plain forms above. A `-p` run, the pipeline and a scheduled tick commit and push with no question, and never merge into the default branch')
     expect(RULES).not.toContain('A sub-agent never commits, pushes or merges.')
     expect(RULES).toContain("The user's next prompt ends the approval.")
     expect(RULES).toContain('A prompt that negates, defers, sets a condition or asks approves nothing')
     expect(RULES).toContain('never a peer, channel, scheduled, SDK or plugin turn, and never a sub-agent')
     expect(RULES).toContain('A push pick approves one push on the branch HEAD held when the user picked. Run no checkout, switch, stash or reset between a push pick and its push.')
-    expect(RULES).toContain('Once the commit has landed, ask how a feature branch lands before any push of it.')
-    expect(RULES).toContain('Push a feature branch only when it lands as a pull request or already tracks a remote branch, and run that plain push with no question.')
-    expect(RULES).toContain('When it lands as a local merge, push only the default branch, so no remote feature branch is created.')
-    expect(RULES).toContain('Run the plain push of the default branch with no question when every commit it sends came from a green run. Ask about any other push in a question of its own.')
+    expect(RULES).toContain('Once the commit has landed, ask that in a question of its own, name the branch in it, and recommend a pull request. The question never holds back an ordinary push. Ask about a push that is no ordinary push in a question of its own.')
+    expect(RULES).toContain('A pick on the landing question approves one merge.')
     expect(RULES).toContain('A local merge pick approves one `git merge` of the branch its question named into the default branch, so run that merge with no second question. A pull request pick approves no merge.')
     expect(RULES).not.toContain('Once the commit has landed, run the plain push of a feature branch with no question')
-    expect(RULES).toContain('A green `Final suite run:` record matters for a sub-agent\'s commit and for a push of the default branch.')
-    expect(RULES).toContain('A commit whose tree is the exact tree a green run saw counts as a green commit. A sub-agent in a session the user sits at, other than the pipeline\'s, may commit that tree: stage the whole tree with `git add -A` on a line of its own, then run the plain `git commit -m <message>` or `-F <file>`, with no `-a`. The commit gate refuses that commit when it leaves any file out, and names the files. Its plain push, of any branch, runs only when every commit it sends came from a green run, as the next rule says for the default branch. Without a green record, a sub-agent\'s commit and push are refused, and it hands its tree back uncommitted. Never run the full suite just to commit: the final suite run stays the one run at the end of development.')
-    expect(RULES).toContain('The same plain push of the default branch, or of a branch whose remote names no default branch, needs no request and no pick only when every commit it sends was made from a green final suite run\'s tree in this conversation: the remote\'s fetch refspec is the default, no other remote\'s fetch refspec writes under `refs/remotes/<remote>/`, `<remote>/<branch>` is an ancestor of HEAD, and `<remote>/<branch>..HEAD` holds at least one commit and only such commits.')
-    expect(RULES).toContain('A commit made any other way, such as one of another tree, a merge commit or an amend, a push with nothing to send, a non-fast-forward or a range the gate cannot read keeps that push asking.')
-    expect(RULES).toContain('A green commit and its push may share one line only when the repository runs no commit hook: no `pre-commit`, `prepare-commit-msg`, `commit-msg` or `post-commit` in its hooks path, `core.hooksPath` included, and no `hook.*` setting. Otherwise run the commit, then the push, each as a line of its own. Any other push form, a force push, a merge into the default branch, a release and a history rewrite keep the rules below.')
-    expect(RULES).toContain('The push runs as the push rules say: a plain push of a feature branch, or of the default branch when every commit it sends came from a green run, with no question, and any other push with a push approval.')
-    expect(RULES).toContain('In the user\'s own turn, a push other than the plain pushes above that need no request, merge into the default branch')
-    expect(RULES).toContain('records green only once the same final run has run every declared part as its own plain line, each in the foreground and with no error, all on the same tree. A red, backgrounded or changed-tree part, or a whole-suite run that starts in between, starts the parts over. The declaration, every part script and every file it names under `files` are read from HEAD, so a working-copy change to any of them counts no part until it is committed. While HEAD declares parts, a whole-suite line counts only when it is the declaration\'s `whole` line and those files match HEAD.')
-    expect(RULES).toContain('no leading assignment or wrapper, and nothing that narrows it, such as a path below the top or a selection option like `--group` or `--filter`')
-    expect(RULES).toContain('every push URL of the remote is the one the session first saw, and no push setting widens it: `push.default` is unset, `simple`, `current` or `upstream`, no `remote.<name>.push` is set, `remote.<name>.mirror` is not on, and `push.recurseSubmodules` and `submodule.recurse` are each unset, `no` or `false`.')
-    expect(RULES).toContain('When `push.followTags` is on, the gate asks git, with a dry-run push to that remote, which annotated tags the push would also send, and the push runs free only when git\'s answer names the pushed branch and that list is empty. A push that would send a tag asks, and the deny names each tag. A setting or a dry run the gate cannot read keeps the push asking.')
-    expect(RULES).not.toContain('nor `push.followTags` is on')
-    expect(RULES).toContain("How a branch lands, a pull request or a local merge into the default branch, is the user's choice")
+    expect(RULES).toContain("How a feature branch lands, a pull request or a local merge into the default branch, is the user's choice.")
+    expect(RULES).toContain('In the user\'s own turn, a push that is no ordinary push, merge into the default branch')
     expect(RULES).toContain('its question named. Only the user\'s own next prompt ends a pick not yet used.')
     expect(RULES).not.toContain('A pick never approves a release.')
     expect(RULES).not.toContain('the push of that commit')

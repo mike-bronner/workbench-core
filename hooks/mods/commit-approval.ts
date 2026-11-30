@@ -49,22 +49,21 @@ import { ASSIGNMENT, GIT_VALUE_OPTIONS, KEYWORDS, SHELLS, WRAPPERS, commandsOf, 
 export { commandsOf }
 
 export const PUSH_REFUSAL =
-  'This git push was refused: Mike has not approved it. A prompt of his own ' +
+  'This git push was refused: it is no ordinary push, and Mike has not ' +
+  'approved it. An ordinary push runs with no approval: a plain line of ' +
+  '`git push`, with `-u` or not, and an optional configured remote and local ' +
+  'branch names, that sends no tag and forces nothing, to a remote whose push ' +
+  'URL is still the one the session first saw. A prompt of his own ' +
   'that asks for a push or a release approves the pushes of the turn it ' +
-  'opened. Only a plain push of a feature branch, or of the default branch ' +
-  'when every commit it sends was made from a green final ' +
-  'suite run\'s tree, runs with no approval. A ' +
-  'typed commit request approves no push. Once the ' +
-  'commit has landed, ask about the push in an AskUserQuestion call of its ' +
-  'own, with the branch, the remote and the commits it sends, and push after ' +
-  'he picks "Push". One pick approves one push of the branch HEAD held when ' +
-  'he picked.'
+  'opened. Ask about this push in an AskUserQuestion call of its own, with ' +
+  'the branch, the remote and what it sends, and push after he picks "Push". ' +
+  'One pick approves one push of the branch HEAD held when he picked.'
 
 export const MERGE_ASK_REFUSAL =
   'This merge was refused: Mike has not approved a merge into the default ' +
   'branch. How a branch lands, a pull request or a local merge, is his ' +
-  'choice. A commit request or a push approval approves no merge. Once the ' +
-  'commit has landed, and before any push of the branch, ask him in an ' +
+  'choice. A commit, a push or a push approval approves no merge. Once the ' +
+  'commit has landed, ask him in an ' +
   'AskUserQuestion call of its own how the branch lands, name the branch, and ' +
   'recommend a pull request. A local merge pick approves one merge of the ' +
   'branch its question named. A pull request pick approves no merge. A prompt ' +
@@ -167,21 +166,6 @@ export const ONE_REFUSAL =
   'This line runs more than one git push, merge into the default branch or release. Run ' +
   'each as a line of its own. One pick approves one push or one ' +
   'merge, so ask first for each further one that no request of Mike\'s covers.'
-
-export const UNREAD_TREE_REFUSAL =
-  'This git commit was refused: the gate cannot read which files it leaves ' +
-  'out, because it cannot tell which repository the line commits in, or how ' +
-  'the commit is spelled. Run the commit as a plain line of its own, such as ' +
-  '`git -C <absolute repository path> commit -F <message file>`.'
-
-export const leftOutRefusal =(paths: readonly string[]): string =>
-  `This git commit was refused: it leaves these files out of the commit: ${paths.join(', ')}. ` +
-  'A commit takes every uncommitted file in the tree, tracked changes and ' +
-  'untracked files alike. Stage the whole tree with `git add -A` on a line of ' +
-  'its own, then run the commit again. The one exception is content that must ' +
-  'never ship, such as a secret or a stray build artifact. To leave such a ' +
-  'file out, name its path to Mike in your reply, with the reason, before you ' +
-  'run the commit again.'
 
 export const BUNDLE_REFUSAL =
   'AskUserQuestion was refused: it offers a push, merge or gated-line option ' +
@@ -548,7 +532,7 @@ const codeOf = (char: string): string => {
 
 export const shownOf = (text: string): string => text.replace(HIDDEN, char => (char === ' ' ? char : (SHOWN_ESCAPES[char] ?? codeOf(char))))
 
-export type AskFacts = { command: string; repo?: string; branch?: string; release?: ReleaseId; isApart?: true; rewrites?: readonly RewriteKind[]; tags?: readonly string[] }
+export type AskFacts = { command: string; repo?: string; branch?: string; release?: ReleaseId; isApart?: true; rewrites?: readonly RewriteKind[] }
 
 const APART_HOW =
   'This pull would rebase, so it needs two picks, each asked alone. ' +
@@ -600,8 +584,6 @@ export function askRefusalOf(missing: readonly Gated[], facts: AskFacts): string
     'Ask him through AskUserQuestion, with this question alone in its call.',
     `In the question, name the exact line \`${shownOf(facts.command)}\`, the action (${names}), the repository ${repo}, and the branch ${branch}.`,
   ]
-  const tags = missing.includes('push') ? (facts.tags ?? []).map(shownOf) : []
-  if (tags.length > 0) parts.push(`With push.followTags on, this push also sends the annotated ${tags.length === 1 ? 'tag' : 'tags'} ${tags.join(', ')}. Name ${tags.length === 1 ? 'that tag' : 'each tag'} in the question.`)
   if (missing.includes('rewrite')) parts.push(...kindsShown(facts.rewrites ?? []).flatMap(kind => REWRITE_NOTES[kind] ?? []))
   const isApart = facts.isApart === true && missing.includes('merge')
   parts.push(missing.length === 1 ? ASK_HOW[kind] : isApart ? APART_HOW : LINE_HOW, 'After he picks, run the line again, unchanged.')
@@ -708,7 +690,24 @@ const pushRemoteOf = (rest: readonly string[]): string | undefined => {
   return at === -1 ? positionalsOf(rest, longValuesOf(rest, PUSH_VALUES))[0] : rest[at + 1]
 }
 
-const rebaseNamesBranch = (rest: readonly string[]): boolean => {
+export const isGitLocalPath = (remote: string | undefined): boolean => {
+  if (remote === undefined) return false
+  if (remote === '.' || remote.startsWith('file://')) return true
+  if (!/^(\/|\.\.?\/|~)/.test(remote)) return false
+  const colon = remote.indexOf(':')
+  const slash = remote.indexOf('/')
+  return colon === -1 || (slash !== -1 && slash < colon)
+}
+
+const gitPushRemoteOf = (rest: readonly string[]): string | undefined => {
+  const positional = positionalsOf(rest, longValuesOf(rest, PUSH_VALUES))[0]
+  if (positional !== undefined) return positional
+  const at = rest.findIndex(arg => arg === '--repo' || isLongFor(arg, '--repo'))
+  const attached = rest.map(arg => /^--rep?o?=(.*)$/.exec(arg)?.[1]).find(value => value !== undefined)
+  return attached ?? (at === -1 ? undefined : rest[at + 1])
+}
+
+const rebaseNamesBranch =(rest: readonly string[]): boolean => {
   if (rest.some(arg => REWRITE_STOPS.has(arg))) return false
   const count = positionalsOf(rest, longValuesOf(rest, REBASE_VALUES)).length
   const isRoot = rest.some(arg => arg === '--root' || isLongFor(arg, '--root'))
@@ -784,6 +783,8 @@ const changesConfig = (statements: readonly ShellStatement[], line: string): boo
     if (sub === 'config') return !rest.some(arg => CONFIG_READS.has(arg))
     return sub === 'remote' && REMOTE_CHANGES.has(rest[0] ?? '')
   })
+
+export const changesConfigOf = (line: string): boolean => changesConfig(parseShell(line).statements, line)
 
 const isRewrite = (st: ShellStatement, sub: string | undefined, isConfigChanged = false): boolean => {
   if (sub === undefined) return false
@@ -1589,7 +1590,64 @@ export function withIntent(prompt: string, label: string | undefined): Action[] 
   return [...new Set([...asked, ...meant])]
 }
 
-export type RequestedCall = { action: 'commit'; dir?: string } | { action: 'push'; dir?: string; remote?: string; ref?: string } | { action: 'release' } | { action: 'merge' }
+export type PushCall = { action: 'push'; dir?: string; remote?: string; refs: readonly string[]; isNoFollowTags?: true; isNoRecurse?: true }
+export type RequestedCall = { action: 'commit'; dir?: string } | PushCall | { action: 'release' } | { action: 'merge' }
+
+const NO_FOLLOW_TAGS = '--no-follow-tags'
+const NO_RECURSE_FLAGS: ReadonlySet<string> = new Set(['--no-recurse-submodules', '--recurse-submodules=no', '--recurse-submodules=check'])
+const PLAIN_PUSH_FLAGS: ReadonlySet<string> = new Set(['-u', '--set-upstream', '-q', '--quiet', '-v', '--verbose', NO_FOLLOW_TAGS, ...NO_RECURSE_FLAGS])
+
+const pushFlagsOf = (rest: readonly string[]): { isNoFollowTags?: true; isNoRecurse?: true } => ({
+  ...(rest.includes(NO_FOLLOW_TAGS) ? { isNoFollowTags: true as const } : {}),
+  ...(rest.some(word => NO_RECURSE_FLAGS.has(word)) ? { isNoRecurse: true as const } : {}),
+})
+
+export const SUBMODULE_TAGS_REFUSAL =
+  'This git push was refused: it would also push submodules, and a submodule push sends annotated tags by the ' +
+  "submodule's own push.followTags, even under `--no-follow-tags`. Only GitHub makes tags. " +
+  'Run the same push again with `--recurse-submodules=no`, such as `git push --no-follow-tags --recurse-submodules=no origin main`, ' +
+  'and push a submodule from its own directory with `--no-follow-tags`.'
+
+export const UNPLACED_TAG_REFUSAL =
+  'This git push was refused: the gate cannot tell which repository it runs in, because of a relative `-C`, a `-c` option ' +
+  'or a `cd` it cannot follow, so it cannot rule out that a name it pushes is a tag. Only GitHub makes tags. ' +
+  'Run the push again as `git -C <absolute path> push ...`, or from the session directory, with no `-c` option.'
+
+const PUSH_OPTIONS_TEXT =
+  '`-u` or `--set-upstream`, `-q` or `--quiet`, `-v` or `--verbose`, `--no-follow-tags`, `--no-recurse-submodules`, ' +
+  '`--recurse-submodules=no` or `=check`, `--verify` or `--no-verify`, `--atomic` or `--no-atomic`, `--progress` or `--no-progress`, ' +
+  '`--porcelain`, `-n` or `--dry-run`, `--signed` or `--no-signed`, and `-o` or `--push-option`'
+
+export const UNATTENDED_PUSH_REFUSAL =
+  'This line was refused: a `-p` run, the pipeline and a scheduled tick push only what the gate can read as a branch, ' +
+  'because only GitHub makes tags. Run the push as a line of its own, or beside `git add`, `git commit`, `git status` or a `cd`, ' +
+  `as \`git push\` in a repository the gate can place, with no option but ${PUSH_OPTIONS_TEXT}, a configured remote, and existing local branches or \`HEAD\`. ` +
+  'A tag write on the line, a git alias the gate cannot read, `git send-pack`, `git http-push` and a GitHub API write ' +
+  'of a tag are refused here.'
+
+export const CONFIG_LINE_REFUSAL =
+  'This git push was refused: its line also changes git configuration or the environment, through `git config`, `git remote`, ' +
+  '`export` or an assignment, and the gate reads that configuration before the line runs, so it cannot rule out a tag. ' +
+  'Only GitHub makes tags. Run the change as a line of its own, then the push as a line of its own.'
+
+export const CONFIGURED_PUSH_REFUSAL =
+  'This git push was refused: a `remote.<name>.push` or `remote.<name>.mirror` setting, or one git could not read, ' +
+  'decides what it sends or where a named branch lands, and that can be a tag. Only GitHub makes tags. ' +
+  'A `-p` run, the pipeline and a scheduled tick push only where no such setting is set. Report the push to the session that dispatched you.'
+
+export const TAG_PUSH_REFUSAL =
+  'This git push was refused: it pushes a tag, and only GitHub makes tags. A `-p` run, the pipeline and a scheduled tick ' +
+  'cannot ask Mike, so a tag push is refused here, in every spelling: `--tags`, `--follow-tags`, `refs/tags/...` or a tag name. ' +
+  'Push the branch alone, and report the tag to the session that dispatched you.'
+
+export const followTagsRefusalOf = (tags: readonly string[] | undefined): string =>
+  'This git push was refused: ' +
+  (tags === undefined
+    ? 'push.followTags may be on, and git could not say which annotated tags it would also send'
+    : `push.followTags is on, so it would also send the annotated ${tags.length === 1 ? 'tag' : 'tags'} ${tags.map(shownOf).join(', ')}`) +
+  '. Only GitHub makes tags, so a push never sends one from this repository. ' +
+  'Run the same push again with `--no-follow-tags` right after `push`, such as `git push --no-follow-tags origin main`. ' +
+  'That push sends no tag, and it runs with no question in every lane.'
 
 const PLAIN_COMMIT_VALUES: ReadonlySet<string> = new Set(['-m', '--message', '-F', '--file', '-am'])
 const PLAIN_COMMIT_FLAGS: ReadonlySet<string> = new Set(['-a', '--all', '-q', '--quiet'])
@@ -1639,9 +1697,81 @@ const callOf = (st: ShellStatement): RequestedCall | undefined => {
   const at = dir === undefined ? {} : { dir }
   if (sub === 'commit') return isPlainCommit(rest) ? { action: 'commit', ...at } : undefined
   if (sub !== 'push') return undefined
-  if (rest.length === 0) return { action: 'push', ...at }
-  const [remote = '', ref = ''] = rest
-  return rest.length === 2 && isPlainRef(remote) && isPlainRef(ref) ? { action: 'push', ...at, remote, ref } : undefined
+  const [remote, ...refs] = rest.filter(word => !PLAIN_PUSH_FLAGS.has(word))
+  const tagless = pushFlagsOf(rest)
+  if (remote === undefined) return { action: 'push', ...at, refs: [], ...tagless }
+  return [remote, ...refs].every(isPlainRef) ? { action: 'push', ...at, remote, refs, ...tagless } : undefined
+}
+
+export function plainCallsOf(line: string, action: 'commit' | 'push'): RequestedCall[] | undefined {
+  const parse = parseShell(line)
+  if (parse.unknowns.length > 0) return undefined
+  const calls: RequestedCall[] = []
+  for (const st of parse.statements) {
+    if (st.name !== 'git' || st.subcommandAt < 0 || st.args[st.subcommandAt]?.toLowerCase() !== action) continue
+    const call = callOf(st)
+    if (call === undefined) return undefined
+    calls.push(call)
+  }
+  const { writes, dir: steps } = readLine(line)
+  if ((action === 'commit' ? writes.commits : writes.pushes) !== calls.length) return undefined
+  if (action === 'commit' || calls.length === 0) return calls
+  if (changesConfigOf(line)) return undefined
+  const isOwnPlace = steps !== undefined && steps !== null && (steps.length === 0 || (steps.length === 1 && calls.every(call => call.action === 'push' && call.dir === steps[0])))
+  return isOwnPlace ? calls : undefined
+}
+
+export type PushStatement = { own: string | null | undefined; call?: PushCall; isTagless: boolean; isTagPush: boolean; isRecursing: boolean; isLocal: boolean; isResetCounted: boolean }
+
+const PUSH_OPTION_VALUES: ReadonlySet<string> = new Set(['-o', '--push-option'])
+const PUSH_READ_FLAGS: ReadonlySet<string> = new Set([
+  ...PLAIN_PUSH_FLAGS, '--no-verify', '--verify', '--atomic', '--no-atomic', '--progress', '--no-progress', '--porcelain', '-n', '--dry-run', '--signed', '--no-signed',
+])
+const REMOTE_WORD = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+const REFSPEC_WORD = /^[A-Za-z0-9][A-Za-z0-9._/-]*(:[A-Za-z0-9][A-Za-z0-9._/-]*)?$/
+
+function pushTargetOf(rest: readonly string[]): PushCall | undefined {
+  const words: string[] = []
+  for (let i = 0; i < rest.length; i++) {
+    const word = rest[i] as string
+    if (word === '--') {
+      words.push(...rest.slice(i + 1))
+      break
+    }
+    if (PUSH_OPTION_VALUES.has(word)) i++
+    else if (word.startsWith('--push-option=') || /^-o./.test(word)) continue
+    else if (word.startsWith('-')) {
+      if (!PUSH_READ_FLAGS.has(word)) return undefined
+    } else words.push(word)
+  }
+  const [remote, ...refs] = words
+  if ((remote !== undefined && !REMOTE_WORD.test(remote)) || !refs.every(ref => REFSPEC_WORD.test(ref) && !ref.split('/').includes('..'))) return undefined
+  return { action: 'push', refs, ...(remote === undefined ? {} : { remote }), ...pushFlagsOf(rest) }
+}
+
+const isTagWord = (word: string): boolean => word === '--tags' || word === '--follow-tags' || word.includes('*') || /^\+?(refs\/tags\/|[^:]*:refs\/tags\/)/.test(word)
+const isRecursingWord = (word: string): boolean => word.startsWith('--recurse-submodules') && !/^--recurse-submodules=(no|check)$/.test(word)
+
+export function pushStatementsOf(line: string): PushStatement[] {
+  return parseShell(line)
+    .statements.filter(st => st.name === 'git' && st.subcommandAt >= 0 && st.args[st.subcommandAt]?.toLowerCase() === 'push')
+    .map(st => {
+      const globals = st.args.slice(0, st.subcommandAt)
+      const at = globals.indexOf('-C')
+      const named = at === -1 ? undefined : globals[at + 1]
+      const rest = st.args.slice(st.subcommandAt + 1)
+      const plain = callOf(st)
+      const call = plain?.action === 'push' ? plain : pushTargetOf(rest)
+      return {
+        own: globals.length !== (named === undefined ? 0 : 2) ? null : named === undefined ? undefined : named.startsWith('/') && !hasDotStep(named) ? named : null,
+        ...(call === undefined ? {} : { call }),
+        isTagless: rest.includes(NO_FOLLOW_TAGS),
+        isTagPush: rest.some(isTagWord),
+        isRecursing: rest.some(isRecursingWord),
+        isLocal: isGitLocalPath(gitPushRemoteOf(rest)),
+        isResetCounted: writesHead(st, 'push') && isGitLocalPath(pushRemoteOf(rest)),
+      }
+    })
 }
 
 export function requestedCallsOf(line: string, request: readonly Action[]): RequestedCall[] | undefined {
@@ -1651,57 +1781,6 @@ export function requestedCallsOf(line: string, request: readonly Action[]): Requ
   const isNamed = (call: RequestedCall | undefined): call is RequestedCall =>
     call !== undefined && (call.action === 'release' || call.action === 'merge' ? request.includes(call.action) : grants(request, call.action))
   return calls.every(isNamed) ? calls : undefined
-}
-
-const COMMIT_VALUE_OPTIONS: ReadonlySet<string> = new Set([
-  '-m', '--message', '-F', '--file', '-C', '--reuse-message', '-c', '--reedit-message', '--author', '--date', '-t',
-  '--template', '--cleanup', '--fixup', '--squash', '--trailer',
-])
-
-export function isAllOf(args: readonly string[]): boolean {
-  for (let i = 0; i < args.length; i++) {
-    const word = args[i] as string
-    if (word === '--') return false
-    if (word === '--all') return true
-    if (word.startsWith('--') || !word.startsWith('-')) {
-      if (COMMIT_VALUE_OPTIONS.has(word)) i++
-      continue
-    }
-    for (let k = 1; k < word.length; k++) {
-      const flag = word[k] as string
-      if (flag === 'a') return true
-      if ('mFCct'.includes(flag)) {
-        if (k === word.length - 1) i++
-        break
-      }
-      if ('Su'.includes(flag)) break
-    }
-  }
-  return false
-}
-
-export function leftOutOf(status: string, isAll: boolean): string[] {
-  const fields = status.split('\0')
-  const paths: string[] = []
-  for (let i = 0; i < fields.length; i++) {
-    const entry = fields[i] as string
-    if (entry.length < 4) continue
-    const [x, y, path] = [entry[0] as string, entry[1] as string, entry.slice(3)]
-    if ('RC'.includes(x) || 'RC'.includes(y)) i++
-    const isTaken = y === ' ' || (isAll && x !== '?' && 'MDT'.includes(y))
-    if (!isTaken) paths.push(path)
-  }
-  return paths
-}
-
-const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-export function unnamedOf(paths: readonly string[], shown: string): string[] {
-  return paths.filter(path => {
-    const parts = path.split('/')
-    const names = [path, ...parts.slice(0, -1).map((_, k) => `${parts.slice(0, k + 1).join('/')}/`)]
-    return !names.some(name => new RegExp(`(^|[\\s\`'"(\\[])${escapeRegExp(name)}(?=$|[\\s\`'",.;:!?)\\]])`).test(shown))
-  })
 }
 
 // The repository's state around a line: HEAD, and what the branch's push

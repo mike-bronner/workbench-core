@@ -47,12 +47,14 @@ describe('commit subject: the hook holds a main or pipeline commit to the format
     })
   }
 
-  test("a sub-agent's commit is refused as a commit, before its subject is read", async ($, on) => {
+  test("a sub-agent's plain commit runs, so its subject is held to the format, and a commit in another form is refused as a commit first", async ($, on) => {
     bench(on)
     await $.session.start(start())
-    const answer = (await $.tool.call(bash('git commit -m wip', 'agent-1'))) as Answer
-    expect(answer.deny).toContain('a sub-agent does not commit or push')
-    expect(answer.deny).not.toContain('git-commit format')
+    const plain = (await $.tool.call(bash('git commit -m wip', 'agent-1'))) as Answer
+    expect(plain.deny).toContain('git-commit format')
+    const other = (await $.tool.call(bash('git commit --no-verify -m wip', 'agent-1'))) as Answer
+    expect(other.deny).toContain('a sub-agent commits and pushes only in plain lines')
+    expect(other.deny).not.toContain('git-commit format')
   })
 
   test('an unapproved commit with a broken subject in Mike\'s session is refused for its subject before any dialog opens', async ($, on) => {

@@ -419,9 +419,10 @@ describe('AC2: where nobody can answer, the same actions are refused, and no dia
     })
   }
 
-  test('a sub-agent and the pipeline: a commit or push in a sub-agent and a pull request merge in either are refused', async ($, on) => {
+  test('a sub-agent and the pipeline: a plain commit in a sub-agent runs, and one in another form and a pull request merge in either are refused', async ($, on) => {
     const sub = await inLane($, on, UNATTENDED[3] as Lane)
-    expect(await bash($, sub, 'git commit -m "fix: 🐛 X."', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
+    expect(await bash($, sub, 'git commit -m "fix: 🐛 X."', 'a1')).toBeUndefined()
+    expect(await bash($, sub, 'git commit --no-verify -m "fix: 🐛 X."', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
     expect(await bash($, sub, 'gh pr merge 12', 'a1')).toBe(MERGE_REFUSAL.deny)
     expect(dialogs(sub)).toEqual([])
   })

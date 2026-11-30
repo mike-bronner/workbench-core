@@ -9,12 +9,10 @@ import {
   RELEASE_REFUSAL,
   UNREAD_LINE_REFUSAL,
   agentReleaseRefusalOf,
-  isAllOf,
-  leftOutOf,
+  plainCallsOf,
   releasesOf,
   requestedCallsOf,
   requestedOf,
-  unnamedOf,
   unreadReleasesOf,
 } from '../hooks/mods/commit-approval'
 
@@ -138,37 +136,14 @@ describe('AC1: a main-session commit reads no tree, so it runs whatever it leave
     expect(await bash($, b, 'git -c alias.ci=commit ci -m x')).toBe(PLAIN_REFUSAL.deny)
   })
 
-  test('the pipeline is not checked here and commits as before, and a sub-agent does not commit', async ($, on) => {
+  test('the pipeline is not checked here and commits as before, and its sub-agent commits plainly whatever the tree leaves out', async ($, on) => {
     const b = bench(on, { env: { HOME, WORKBENCH_DEV_TEAM_PIPELINE: '1' } })
     b.trees['/repo'] = entry('??', 'left.txt')
     await $.session.start(start())
     await $.prompt.submit(prompt('Item ID: 12'))
     expect(await bash($, b, 'git commit -m "fix: 🐛 X." a.ts')).toBeUndefined()
-    expect(await bash($, b, 'git commit -m "fix: 🐛 X."', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
-  })
-
-  test('the porcelain reader takes renames, copies and the -a rule apart', () => {
-    expect(leftOutOf(`R  new.ts\0old.ts\0${entry('RM', 'b2.ts')}b.ts\0${entry('??', 'u.ts')}`, false)).toEqual(['b2.ts', 'u.ts'])
-    expect(leftOutOf(entry(' T', 'link') + entry('UU', 'conflict.ts') + entry('??', 'u.ts'), true)).toEqual(['conflict.ts', 'u.ts'])
-    expect(leftOutOf('', false)).toEqual([])
-  })
-
-  test('the -a reader finds -a and --all past every value option', () => {
-    expect(isAllOf(['-m', 'a.ts'])).toBe(false)
-    expect(isAllOf(['-am', 'msg'])).toBe(true)
-    expect(isAllOf(['-a', '-m', 'msg'])).toBe(true)
-    expect(isAllOf(['-m', '-a'])).toBe(false)
-    expect(isAllOf(['-F', '/tmp/m', '--author', 'A <a@b>', '--all'])).toBe(true)
-    expect(isAllOf(['--message=x', '--no-verify'])).toBe(false)
-    expect(isAllOf(['-S', '-m', 'x', '--'])).toBe(false)
-    expect(isAllOf(['-m', 'x', '--', '-a'])).toBe(false)
-  })
-
-  test('a name counts only as a whole path, never inside a longer one', () => {
-    expect(unnamedOf(['.env'], 'Leaving out x.env and .envrc.')).toEqual(['.env'])
-    expect(unnamedOf(['a/b.ts'], 'Leaving out "a/b.ts".')).toEqual([])
-    expect(unnamedOf(['a/b/c.ts'], 'Leaving out (a/b/).')).toEqual([])
-    expect(unnamedOf(['a/b/c.ts'], 'Leaving out a/b.')).toEqual(['a/b/c.ts'])
+    expect(await bash($, b, 'git commit -m "fix: 🐛 X."', 'a1')).toBeUndefined()
+    expect(await bash($, b, 'git commit -m "fix: 🐛 X." a.ts', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
   })
 })
 
@@ -225,6 +200,7 @@ describe('AC3: a prompt Mike types approves the actions it names, for that turn'
       'git -C /wt commit -m "fix: 🐛 X."',
       'git push',
       'git push origin main',
+      'git push -u origin main',
       'git -C /repo push origin refs/heads/main',
       'git push origin 0.49.0',
       'gh release create 0.49.0 --title t --notes-file /tmp/n.md',
@@ -492,7 +468,6 @@ describe('AC4: an action the prompt did not name is still refused, and the appro
     'git push origin HEAD:main',
     'git push --tags',
     'git push origin --tags',
-    'git push -u origin main',
     'git push origin 9.9.9',
     'git commit --amend -m "fix: 🐛 X."',
     'git commit --no-verify -m "fix: 🐛 X."',
@@ -518,13 +493,35 @@ describe('AC4: an action the prompt did not name is still refused, and the appro
 
   test('requestedCallsOf reads each call, and refuses a line with one it does not name', () => {
     expect(requestedCallsOf('git commit -m "fix: 🐛 X."', ['commit'])).toEqual([{ action: 'commit' }])
-    expect(requestedCallsOf('git -C /a push origin main', ['push'])).toEqual([{ action: 'push', dir: '/a', remote: 'origin', ref: 'main' }])
+    expect(requestedCallsOf('git -C /a push origin main', ['push'])).toEqual([{ action: 'push', dir: '/a', remote: 'origin', refs: ['main'] }])
+    expect(requestedCallsOf('git push -u origin feat HEAD', ['push'])).toEqual([{ action: 'push', remote: 'origin', refs: ['feat', 'HEAD'] }])
+    expect(requestedCallsOf('git push --quiet origin', ['push'])).toEqual([{ action: 'push', remote: 'origin', refs: [] }])
+    expect(requestedCallsOf('git push --no-follow-tags origin feat', ['push'])).toEqual([{ action: 'push', remote: 'origin', refs: ['feat'], isNoFollowTags: true }])
+    expect(requestedCallsOf('git push --no-follow-tags', ['push'])).toEqual([{ action: 'push', refs: [], isNoFollowTags: true }])
     expect(requestedCallsOf('git push', ['commit'])).toBeUndefined()
-    expect(requestedCallsOf('git push', ['release'])).toEqual([{ action: 'push' }])
+    expect(requestedCallsOf('git push', ['release'])).toEqual([{ action: 'push', refs: [] }])
     expect(requestedCallsOf('gh release create 1', ['commit', 'push'])).toBeUndefined()
     expect(requestedCallsOf('', ['commit'])).toBeUndefined()
-    for (const line of ['git -c core.hooksPath=/x commit -m m', 'git --exec-path=/x push', 'git -C relative commit -m "fix: 🐛 M."', 'git -C /a/../b push']) {
+    for (const line of ['git -c core.hooksPath=/x commit -m m', 'git --exec-path=/x push', 'git -C relative commit -m "fix: 🐛 M."', 'git -C /a/../b push', 'git push --tags', 'git push --no-verify', 'git push origin feat:main', 'git push origin +feat', 'git push https://x/r.git feat', 'git push -- origin feat']) {
       expect(requestedCallsOf(line, ['commit', 'push'])).toBeUndefined()
+    }
+  })
+
+  test('plainCallsOf reads every commit or push on a line, and gives nothing when one is not plain or is hidden', () => {
+    expect(plainCallsOf('git add -A && git commit -m "fix: 🐛 X."', 'commit')).toEqual([{ action: 'commit' }])
+    expect(plainCallsOf('git add -A && git commit -m "fix: 🐛 X."', 'push')).toEqual([])
+    expect(plainCallsOf('git status && git push -u origin feat', 'push')).toEqual([{ action: 'push', remote: 'origin', refs: ['feat'] }])
+    expect(plainCallsOf('git commit -m "fix: 🐛 X." && git push', 'push')).toEqual([{ action: 'push', refs: [] }])
+    for (const [line, action] of [
+      ['git commit --no-verify -m "fix: 🐛 X."', 'commit'],
+      ['git commit -m "fix: 🐛 X." a.ts', 'commit'],
+      ['HUSKY=0 git commit -m "fix: 🐛 X."', 'commit'],
+      ['git push --follow-tags', 'push'],
+      ['git push && git push --tags', 'push'],
+      ["bash -c 'git push'", 'push'],
+      ['git status && "$G" push', 'push'],
+    ] as const) {
+      expect([line, plainCallsOf(line, action)]).toEqual([line, undefined])
     }
   })
 
@@ -559,19 +556,22 @@ describe('AC5: no other turn and no sub-agent gains an approval', () => {
     })
   }
 
-  test('a scheduled fire typed through the composer approves nothing, and its turn is ungated as before', async ($, on) => {
+  test('a scheduled fire typed through the composer approves nothing, its plain commit is answered as every plain commit is, and its turn is ungated as before', async ($, on) => {
     const b = bench(on)
     await $.session.start(start())
     await $.prompt.submit(prompt('<scheduled-task name="tick">commit and push</scheduled-task>'))
-    expect(await asked($, 'git commit -m "fix: 🐛 X."')).toBeUndefined()
+    expect(await asked($, 'git commit -m "fix: 🐛 X."')).toEqual(ALLOW)
+    expect(await asked($, 'git commit --no-verify -m "fix: 🐛 X."')).toBeUndefined()
+    expect(await asked($, 'git push')).toBeUndefined()
     await $.prompt.submit(prompt('back at the desk', { kind: 'peer' }))
     expect(await bash($, b, 'git commit -m "fix: 🐛 X."')).toBeUndefined()
     expect(await bash($, b, 'git push')).toBe(PUSH_REFUSAL)
   })
 
-  test("a sub-agent's permission dialog is never answered, even inside Mike's request", async ($, on) => {
+  test("a sub-agent's dialog is answered only for a plain commit, and Mike's request covers nothing more for it", async ($, on) => {
     await typed($, on, 'commit and push')
-    expect(await asked($, 'git commit -m "fix: 🐛 X."', 'a1')).toBeUndefined()
+    expect(await asked($, 'git commit -m "fix: 🐛 X."', 'a1')).toEqual(ALLOW)
+    expect(await asked($, 'git commit --no-verify -m "fix: 🐛 X."', 'a1')).toBeUndefined()
     expect(await asked($, 'git push', 'a1')).toBeUndefined()
   })
 
@@ -631,10 +631,11 @@ describe('AC5: a sub-agent or a pipeline run cannot publish a release', () => {
     expect(await bash($, b, 'gh release "$VERB" 1.0.0', 'a1')).toBe(AGENT_RELEASE_REFUSAL)
   })
 
-  test("a sub-agent's other gh lines run, and its commit and push meet the commit guard", async ($, on) => {
+  test("a sub-agent's other gh lines and its plain commit run, and a push git cannot vouch for meets the commit guard", async ($, on) => {
     const b = await typed($, on, 'release it')
     for (const line of AGENT_RUNS) expectRuns(line, await bash($, b, line, 'a1'))
-    for (const line of ['git commit -m "fix: 🐛 X."', 'git push']) expect(await bash($, b, line, 'a1')).toBe(SUBAGENT_REFUSAL.deny)
+    expect(await bash($, b, 'git commit -m "fix: 🐛 X."', 'a1')).toBeUndefined()
+    for (const line of ['git push', 'git push origin v1.0.0']) expect(await bash($, b, line, 'a1')).toBe(SUBAGENT_REFUSAL.deny)
   })
 
   test('agentReleaseRefusalOf refuses each release and each unread line that names one, and nothing else', () => {
@@ -1019,9 +1020,10 @@ describe('AC9: the dialog is answered only for plain commits and the pushes a pi
     expect(await asked($, 'gh pr merge --merge --delete-branch')).toEqual(ALLOW)
   })
 
-  test("a sub-agent's commit gets the dialog, and the main session's commit keeps its allow after Mike's next prompt", async ($, on) => {
+  test("a sub-agent's plain commit is answered and one in another form gets the dialog, and the main session's commit keeps its allow after Mike's next prompt", async ($, on) => {
     project(await typed($, on, 'review done'))
-    expect(await asked($, 'git commit -m "fix: 🐛 X."', 'a1')).toBeUndefined()
+    expect(await asked($, 'git commit -m "fix: 🐛 X."', 'a1')).toEqual(ALLOW)
+    expect(await asked($, 'git commit --no-verify -m "fix: 🐛 X."', 'a1')).toBeUndefined()
     await $.prompt.submit(prompt('wait, one more change'))
     expect(await asked($, 'git commit -m "fix: 🐛 X."')).toEqual(ALLOW)
   })

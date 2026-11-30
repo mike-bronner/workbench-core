@@ -104,6 +104,7 @@ export type BenchOptions = {
 }
 
 const NOT_A_REPO = 'fatal: not a git repository (or any of the parent directories): .git\n'
+const UNSET_PUSH_KEYS: ReadonlySet<string> = new Set(['push.followTags', 'push.recurseSubmodules', 'submodule.recurse'])
 
 const ran = (stdout: string) => ({ exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false })
 
@@ -253,6 +254,8 @@ export function bench(on: On, options: BenchOptions = {}): Bench {
           })
     if (gitAt !== undefined && verb === 'remote') return gitAt.remoteUrls === null ? { value: { ...ran(''), exitCode: 128 } } : { value: ran(urls.map(([name]) => `${name}\n`).join('')) }
     if (gitAt !== undefined && e.argv[3] === 'remote' && e.argv[4] === 'get-url' && e.argv.length === 6) return answer(urls.find(([name]) => name === e.argv[5])?.[1])
+    if (gitAt !== undefined && e.argv[3] === 'remote' && e.argv[4] === 'get-url' && e.argv[5] === '--push' && e.argv.length === 7) return answer(urls.find(([name]) => name === e.argv[6])?.[1])
+    if (gitAt !== undefined && e.argv[3] === 'show-ref' && e.argv[4] === '--verify' && e.argv[5] === '--quiet' && e.argv.length === 7) return { value: { ...ran(''), exitCode: e.argv[6] === branchRef(gitAt) ? 0 : 1 } }
     if (gitAt !== undefined && verb === `config --get-all remote.${gitAt.remote ?? 'origin'}.fetch`) return answer(gitAt.fetchSpec)
     if (gitAt !== undefined && verb === 'config --get pull.rebase') return gitAt.pullRebase === null ? { value: { ...ran(''), exitCode: 128 } } : answer(gitAt.pullRebase)
     if (gitAt !== undefined && verb === `config --get branch.${gitAt.branch ?? 'main'}.rebase`) return gitAt.branchRebase === null ? { value: { ...ran(''), exitCode: 128 } } : answer(gitAt.branchRebase)
@@ -263,6 +266,8 @@ export function bench(on: On, options: BenchOptions = {}): Bench {
       const blocks = Object.entries(b.repos).map(([dir, repo]) => [`worktree ${dir}`, `HEAD ${repo.head ?? '0'}`, branchRef(repo) === undefined ? 'detached' : `branch ${branchRef(repo)}`].join('\n'))
       return answer(blocks.join('\n\n'))
     }
+    if (e.argv[0] === 'git' && e.argv[1] === '-C' && e.argv[3] === 'config' && e.argv[4] === '--get' && e.argv.length === 6 && (UNSET_PUSH_KEYS.has(e.argv[5] ?? '') || (e.argv[5] ?? '').startsWith('alias.'))) return { value: { ...ran(''), exitCode: 1 } }
+    if (e.argv[0] === 'git' && e.argv[1] === '-C' && verb === 'config --get-regexp ^remote\\..*\\.(mirror|push)$') return { value: { ...ran(''), exitCode: 1 } }
     if (e.argv[0] === 'git' && !(e.argv[1] === '-C' && e.argv[3] === 'rev-parse' && ['HEAD', '@{push}'].includes(e.argv.at(-1) ?? ''))) return { value: { ...ran(''), exitCode: 128, stderr: NOT_A_REPO } }
     if (e.argv[0] === 'rm') {
       b.files.delete(e.argv[e.argv.length - 1] ?? '')

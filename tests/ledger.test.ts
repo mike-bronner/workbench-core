@@ -633,11 +633,14 @@ describe('AC11: a main-session commit in or out of a ledger worktree runs with n
     expect(await permission($, `git -c core.hooksPath=/dev/null -C ${TREE} commit -m "fix: 🐛 X."`)).toBeUndefined()
   })
 
-  test('a sub-agent commit in the ledger worktree is refused as before, and the dialog gets no answer', async ($, on) => {
+  test('a plain sub-agent commit in the ledger worktree runs and its dialog is answered, and one in another form is refused', async ($, on) => {
     const b = await inUnit($, on)
     const answer = await bash($, b, UNIT_COMMIT, { agentId: SUB })
-    expect([answer.reached, answer.deny]).toEqual([false, SUBAGENT_REFUSAL.deny])
-    expect(await permission($, UNIT_COMMIT, SUB)).toBeUndefined()
+    expect([answer.reached, answer.deny]).toEqual([true, undefined])
+    expect(await permission($, UNIT_COMMIT, SUB)).toEqual({ behavior: 'allow' })
+    const unplain = `git -C ${TREE} commit --no-verify -m "fix: 🐛 X."`
+    expect((await bash($, b, unplain, { agentId: SUB })).deny).toBe(SUBAGENT_REFUSAL.deny)
+    expect(await permission($, unplain, SUB)).toBeUndefined()
   })
 
   test('a main-session commit that leaves a file out runs, and its dialog is answered', async ($, on) => {

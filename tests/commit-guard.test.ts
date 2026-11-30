@@ -230,7 +230,7 @@ describe('the commit guard: each refusal names its rule', () => {
     ['git push --force', 'main', 'forces or deletes'],
     ['gh pr merge 5', 'sub-agent', 'does not merge'],
     ['gh pr merge 5', 'pipeline', 'does not merge'],
-    ['git commit -m x', 'sub-agent', 'a sub-agent does not commit or push'],
+    ['git commit -m x', 'sub-agent', 'a sub-agent commits and pushes only in plain lines'],
     ['HUSKY=0 git commit -m x', 'main', 'as a plain line'],
     ['"$PY" script.py', 'pipeline', 'a command name the guard cannot read'],
     ['git commit -m x', 'main', 'a commit subject that breaks the git-commit format'],
@@ -240,13 +240,17 @@ describe('the commit guard: each refusal names its rule', () => {
     })
   }
 
-  test('a green-free sub-agent line passes the sub-agent rule, and a force push or a merge is still refused', () => {
-    const green = { ...CALLERS['sub-agent'], isGreenFree: true }
-    expect(verdictOf('git commit -m "fix: 🐛 Fix x."', green)).toBeUndefined()
-    expect(verdictOf('git push', green)).toBeUndefined()
-    expect(verdictOf('git push -f', green)).toBe(FORCE_REFUSAL)
-    expect(verdictOf('gh pr merge 5', green)).toBe(MERGE_REFUSAL)
+  test('a plain sub-agent line passes the sub-agent rule, and a force push or a merge is still refused', () => {
+    const plain = { ...CALLERS['sub-agent'], isPlainFree: true }
+    expect(verdictOf('git commit -m "fix: 🐛 Fix x."', plain)).toBeUndefined()
+    expect(verdictOf('git push', plain)).toBeUndefined()
+    expect(verdictOf('git push -f', plain)).toBe(FORCE_REFUSAL)
+    expect(verdictOf('git push origin :feat', plain)).toBe(FORCE_REFUSAL)
+    expect(verdictOf('gh pr merge 5', plain)).toBe(MERGE_REFUSAL)
     expect(verdictOf('git push', CALLERS['sub-agent'])).toBe(SUBAGENT_REFUSAL)
+    for (const line of ["bash -c 'git -C /repo merge fix/x'", "node -e 'run(\"git push\")'", 'env git push']) {
+      expect([line, verdictOf(line, plain)]).toEqual([line, SUBAGENT_REFUSAL])
+    }
   })
 
   test('the built-name rule meets only an unwatched run', () => {
@@ -493,11 +497,12 @@ describe('the commit guard: a for loop whose body only reads is judged as a read
 })
 
 describe('the commit guard in the hooks module: each lane reaches it', () => {
-  test('a sub-agent commits and pushes nothing, and reads and searches freely', async ($, on) => {
+  test('a sub-agent commits plainly, is refused a commit in another form and a push git cannot vouch for, and reads and searches freely', async ($, on) => {
     const b = bench(on)
     await $.session.start(start())
     await $.prompt.submit({ text: 'delegate it', wait: false, origin: PERSON })
-    expect(await refusalOf($, b, 'git commit -m "fix: 🐛 Fix x."', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
+    expect(await refusalOf($, b, 'git commit -m "fix: 🐛 Fix x."', 'a1')).toBeUndefined()
+    expect(await refusalOf($, b, 'git commit --no-verify -m "fix: 🐛 Fix x."', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
     expect(await refusalOf($, b, 'git push', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
     expect(await refusalOf($, b, 'gh pr merge 5', 'a1')).toBe(MERGE_REFUSAL.deny)
     expect(await refusalOf($, b, 'git status', 'a1')).toBeUndefined()
@@ -521,7 +526,8 @@ describe('the commit guard in the hooks module: each lane reaches it', () => {
     expect(await refusalOf($, b, 'git commit -m "fix: 🐛 Fix x"')).toContain('the description does not end with a period')
     expect(await refusalOf($, b, 'gh pr merge 5')).toBe(MERGE_REFUSAL.deny)
     expect(await refusalOf($, b, '"$PY" script.py')).toBeDefined()
-    expect(await refusalOf($, b, 'git commit -m "fix: 🐛 Fix x."', 'helper-1')).toBe(SUBAGENT_REFUSAL.deny)
+    expect(await refusalOf($, b, 'git commit -m "fix: 🐛 Fix x."', 'helper-1')).toBeUndefined()
+    expect(await refusalOf($, b, 'git commit --no-verify -m "fix: 🐛 Fix x."', 'helper-1')).toBe(SUBAGENT_REFUSAL.deny)
   })
 
   test('a turn nobody attends in Mike\'s session merges nothing, and an attended one leaves the merge to the approval', async ($, on) => {

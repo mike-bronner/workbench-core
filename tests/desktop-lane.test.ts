@@ -99,10 +99,11 @@ describe('AC2: every other lane keeps its verdict', () => {
     })
   }
 
-  test('a sub-agent of a desktop session cannot release or commit', async ($, on) => {
+  test('a sub-agent of a desktop session cannot release, and commits only in a plain line', async ($, on) => {
     const b = await sdkSession($, on, DESKTOP)
     expect(await bash($, b, 'gh release list', 'a1')).toBe(AGENT_RELEASE_REFUSAL)
-    expect(await bash($, b, COMMIT, 'a1')).toBe(SUBAGENT_REFUSAL.deny)
+    expect(await bash($, b, COMMIT, 'a1')).toBeUndefined()
+    expect(await bash($, b, `HUSKY=0 ${COMMIT}`, 'a1')).toBe(SUBAGENT_REFUSAL.deny)
   })
 })
 

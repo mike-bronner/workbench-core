@@ -397,9 +397,9 @@ const UNATTENDED: readonly Lane[] = [
   { name: 'a sub-agent', options: {}, isInteractive: true, agentId: 'a1', origin: PERSON },
 ]
 
-async function inLane($: Engine, on: Parameters<typeof bench>[0], lane: Lane): Promise<Bench> {
+async function inLane($: Engine, on: Parameters<typeof bench>[0], lane: Lane, repo: Bench['repos'][string] = { head: 'c1', pushed: 'c1', branch: 'main', originHead: 'main' }): Promise<Bench> {
   const b = bench(on, lane.options)
-  b.repos['/repo'] = { head: 'c1', pushed: 'c1', branch: 'main', originHead: 'main' }
+  b.repos['/repo'] = repo
   b.pick = 'Yes'
   await $.session.start(start(lane.isInteractive))
   await $.prompt.submit(prompt('Item ID: 12', lane.origin))
@@ -611,7 +611,7 @@ describe('the PR watch: a pipeline Watson on its own feature branch commits a fi
     UNATTENDED[1] as Lane,
     { name: 'the pipeline by its flag alone', options: { env: { HOME, WORKBENCH_DEV_TEAM_PIPELINE: '1' } }, isInteractive: false, origin: { kind: 'sdk' } },
   ]
-  const FEAT = { head: 'c1', pushed: 'c1', branch: 'feat', originHead: 'main', upstream: 'refs/remotes/origin/feat', remote: 'origin', originUrl: 'git@github.com:o/r.git' }
+  const FEAT = { head: 'c1', pushed: 'c1', branch: 'feat', originHead: 'main', upstream: 'refs/remotes/origin/feat', remote: 'origin', originUrl: 'git@github.com:o/r.git', pushRemote: 'origin' }
   const MAIN = { ...FEAT, branch: 'main', upstream: 'refs/remotes/origin/main' }
   const ALLOWED = [
     'git commit -m "fix: 🐛 Fix the red check."',
@@ -627,8 +627,7 @@ describe('the PR watch: a pipeline Watson on its own feature branch commits a fi
   for (const lane of PIPELINES) {
     for (const line of ALLOWED) {
       test(`${lane.name}: on a feature branch it runs ${JSON.stringify(line)}`, async ($, on) => {
-        const b = await inLane($, on, lane)
-        b.repos['/repo'] = { ...FEAT }
+        const b = await inLane($, on, lane, { ...FEAT })
         expect(await bash($, b, line)).toBeUndefined()
         expect(dialogs(b)).toEqual([])
       })

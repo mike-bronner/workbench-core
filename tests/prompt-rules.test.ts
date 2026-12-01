@@ -503,7 +503,7 @@ describe('the working rules on commits and code comments', () => {
     expect(RULES).toContain('Every plain commit and every ordinary push runs with no question, no request and no pick, on any branch, the default branch included, in every lane: the main session, a sub-agent, a `-p` run, the pipeline and a scheduled tick. Never ask a commit or push question, and never wait for a "Commit it" or "Push" pick.')
     expect(RULES).toContain('A plain commit is `git commit`, `git commit -m <message>` or `-F <file>`, with `-a` or not, and `git -C <absolute path> commit` in the same forms.')
     expect(RULES).toContain('An ordinary push is `git push`, with `-u`, `--no-follow-tags` or `--recurse-submodules=no` or not, then an optional configured remote and local branch names or `HEAD`, and `git -C <absolute path> push` in the same forms. It forces nothing, deletes nothing and sends no tag, and no `remote.<name>.mirror` or `remote.<name>.push` setting widens it.')
-    expect(RULES).toContain('Every push URL of its remote is the one the session first saw, so a push to a remote whose URL changed, such as after `git remote set-url`, or that was added after the session started, is no ordinary push. `git -C` into any absolute path stays free.')
+    expect(RULES).toContain('Every push URL of its remote is the one the session first saw, so a push to a remote whose URL changed, such as after `git remote set-url`, or that was added after the session started, is no ordinary push. `git -C` into any absolute path stays free, but a `-p` run, the pipeline and a scheduled tick, and their sub-agents, are refused a push into a repository that no earlier git line without a push named.')
     expect(RULES).toContain('Only GitHub makes tags. With `push.followTags` on, the gate asks git, with a dry run, which annotated tags the push would also send. A push that would send one, or whose tags git cannot name, is refused in every lane. Run the same push again with `--no-follow-tags` right after `push`: it sends no tag and runs with no question.')
     expect(RULES).toContain('A submodule push follows its own tags, so while `push.followTags` is or may be on, a push that would also push submodules is refused even with `--no-follow-tags`. Add `--recurse-submodules=no` to it.')
     expect(RULES).toContain('A `-p` run, the pipeline and a scheduled tick are refused every tag push: `--tags`, `--follow-tags`, `refs/tags/...` or a tag name. The main session asks about one as before.')
@@ -561,6 +561,8 @@ describe('the working rules on commits and code comments', () => {
     expect(RULES).toContain("A pull that would rebase, through `--rebase`, `-r` or the repository's config, is never a catch-up, because the user never rebases.")
     expect(RULES).toContain('On any branch, such a pull, one whose rebase config the gate cannot read, and one whose directory it cannot place without `--no-rebase` is a history rewrite and asks. One that also merges into the default branch needs a merge pick first and then a pick of its line, each asked alone.')
     expect(RULES).toContain('Any other merge or pull into the default branch lands a branch there, such as a feature branch, a unit branch or another remote\'s branch, and needs a merge approval.')
+    expect(RULES).toContain('So does a push whose destination is the default branch from another branch, such as `git push origin feat:main`: a push request or a "Push" pick does not cover it.')
+    expect(RULES).toContain('So is a push to a remote whose push URL is not the one the session first saw, and a push whose destination is the default branch, such as `HEAD:main`, `feat:main` or a bare `git push` whose upstream is the default branch.')
     expect(RULES).not.toContain('stays a merge and needs a merge approval')
     expect(RULES).not.toContain('only from `.` or a path')
     expect(RULES).toContain("A sub-agent's `git merge` or `git pull` that may make a commit is refused whatever it merges, a catch-up merge included.")
@@ -583,6 +585,8 @@ describe('the working rules on commits and code comments', () => {
     expect(RULES).not.toMatch(/typed "commit it"[^.]*does not count/i)
     expect(RULES).toContain('Run each approved action as a plain line, and no permission prompt opens')
     expect(RULES).toContain('`git -C <path>` is fine when the path is inside this project or one of its worktrees.')
+    expect(RULES).toContain('Any other merge or release form opens the prompt, such as `-R` naming another repository.')
+    expect(RULES).not.toContain('Any other form opens the prompt, such as a `-c` option, `--tags`')
   })
 
   test('an unapproved gated action is denied, and the deny sends the question through AskUserQuestion', () => {

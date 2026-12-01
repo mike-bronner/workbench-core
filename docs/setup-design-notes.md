@@ -96,7 +96,7 @@ prompt. With the five gone there is nothing underneath, so an unreadable command
 waved through would be a command nothing checked.
 
 Keeping the five in `rails.json` would not have been a safety net. The merge
-removes no rule but the three retired commit ask rules, so an entry left there
+removes no rule but the six retired commit and push ask rules, so an entry left there
 is restored into a user's `settings.json` the next time anybody runs setup,
 silently undoing the removal. For anyone who
 ran setup before they were dropped, the reverse holds: they still have all five,
@@ -109,18 +109,24 @@ An `ask` rule always forces a prompt, and a `claude -p` run has nobody to prompt
 so the call is denied unless a `PermissionRequest` hook answers it.
 `workbench-dev-team` dispatches Watson unattended via `nohup claude -p --agent`,
 and Watson commits, pushes branches, and opens PRs. The ask list here carries
-eight push and merge rules: `Bash(git push *)`, `Bash(git * push *)`,
-`Bash(git * push)`, `Bash(gh pr merge:*)`, `Bash(gh * pr merge *)`,
+five merge rules: `Bash(gh pr merge:*)`, `Bash(gh * pr merge *)`,
 `Bash(gh * pr merge)`, `Bash(gh api *pulls/*/merge*)` and
 `Bash(gh api *repos/*/merges*)`. In Mike's session, workbench-core's
-`PermissionRequest` hook answers their prompt for every ordinary push and for
-each other push or merge line he approved. In the pipeline, dev-team's
-`pipeline-scope.sh` hook answers it, for `git`, `rm`, and `rmdir` only. The list
-carries **no rule** for `git commit`, because a plain commit runs with no
-question in every lane, and the merge removes the three commit ask rules it once
-shipped. It carries no rule for `gh pr create` either, because that rule would
-raise a prompt nothing answers. `hooks/test-permissions.sh` asserts the eight
-rules and the absence of a commit rule and a `gh pr create` rule.
+`PermissionRequest` hook answers their prompt for each merge line he approved.
+In the pipeline, dev-team's `pipeline-scope.sh` hook answers it, for `git`,
+`rm`, and `rmdir` only. The list carries **no rule** for `git commit` or
+`git push`, because a plain commit and an ordinary push run with no question in
+every lane, and the merge removes the six commit and push ask rules it once
+shipped. The hooks guard a push on their own: the commit guard refuses a force
+push or a delete, and the `tool.call` gate refuses, in every lane, a push that
+would send a tag through `push.followTags`. In a `-p` run, the pipeline and a
+scheduled tick it also refuses an explicit tag push, a push to a remote whose
+push URL is not the one the session first saw, and a push onto the default
+branch through a refspec or an upstream setting. In Mike's turn an explicit tag
+push runs only when his request or pick approves it.
+It carries no rule for `gh pr create` either, because that rule would raise a
+prompt nothing answers. `hooks/test-permissions.sh` asserts the five rules and
+the absence of a commit, push or `gh pr create` ask rule.
 
 ### Why an `autoMode.allow` entry ships
 

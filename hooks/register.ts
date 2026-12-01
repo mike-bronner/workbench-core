@@ -120,7 +120,7 @@ import {
   recordOf,
   withChurn,
 } from './mods/cache-meter'
-import type { Action, ApiWrite, Approval, AskFacts, CatchUp, Gated, Head, Landing, PendingRelease, Pick, PullRebase, PushCall, Refs, RequestedCall } from './mods/commit-approval'
+import type { Action, ApiWrite, Approval, AskFacts, CatchUp, Gated, Head, Landing, MergeTarget, PendingRelease, Pick, PullRebase, PushCall, Refs, RequestedCall } from './mods/commit-approval'
 import {
   AGENT_CONFIG_MERGE_REFUSAL,
   AGENT_MERGE_REFUSAL,
@@ -138,6 +138,8 @@ import {
   CONFIGURED_PUSH_REFUSAL,
   CONFIG_LINE_REFUSAL,
   UNATTENDED_PUSH_REFUSAL,
+  UNATTENDED_LANDING_REFUSAL,
+  UNPINNED_REMOTE_REFUSAL,
   BRANCH_RESET_REFUSAL,
   changesConfigOf,
   agentReleaseRefusalOf,
@@ -171,6 +173,8 @@ import {
   earlyReleaseRefusalOf,
   configuredMergesOf,
   dirOf,
+  dirsOf,
+  gitPlacesOf,
   headsOf,
   isDefaultBranch,
   isPaidByPick,
@@ -767,12 +771,13 @@ async function widensPushAt($: EngineInterface, dir: string): Promise<boolean> {
     })
 }
 
-async function isOrdinaryShapeAt($: EngineInterface, call: PushCall): Promise<boolean> {
+async function isOrdinaryShapeAt($: EngineInterface, call: PushCall, held?: Readonly<Record<string, string>>): Promise<boolean> {
   const dir = call.dir ?? (await $.session.cwd())
   const run = (args: readonly string[]) => $.process.run(['git', '-C', dir, ...args], { timeoutMs: 10_000 }).catch(() => undefined)
   if (await widensPushAt($, dir)) return false
   if (call.remote !== undefined && (await run(['remote', 'get-url', '--push', call.remote]))?.exitCode !== 0) return false
-  if (!(await isPinnedPushAt($, dir, call.remote))) return false
+  if (!(await isPinnedPushAt($, dir, call.remote, held))) return false
+  if ((await landingsAt($, dir, call, false)).length > 0) return false
   for (const ref of call.refs) {
     if (ref === 'HEAD') continue
     const name = ref.replace(/^refs\/heads\//, '')
@@ -783,15 +788,71 @@ async function isOrdinaryShapeAt($: EngineInterface, call: PushCall): Promise<bo
   return true
 }
 
-async function isPinnedPushAt($: EngineInterface, dir: string, remote: string | undefined): Promise<boolean> {
+const pushRemoteOfBranch = async ($: EngineInterface, dir: string, branch: string): Promise<string> =>
+  (await gitOut($, dir, ['for-each-ref', '--format=%(push:remotename) %(push:remoteref)', `refs/heads/${branch}`]))?.split(' ')[0] ?? ''
+
+async function isPinnedPushAt($: EngineInterface, dir: string, remote: string | undefined, held?: Readonly<Record<string, string>>): Promise<boolean> {
   const branch = remote === undefined ? await gitOut($, dir, ['symbolic-ref', '--short', '-q', 'HEAD']) : undefined
-  const pushed = branch === undefined ? undefined : await gitOut($, dir, ['for-each-ref', '--format=%(push:remotename) %(push:remoteref)', `refs/heads/${branch}`])
-  const name = remote ?? pushed?.split(' ')[0]
+  const name = remote ?? (branch === undefined ? undefined : await pushRemoteOfBranch($, dir, branch))
   if (name === undefined || name === '' || name.includes('/')) return false
-  const repo = await pinRemotes($, dir)
+  const repo = held === undefined ? await pinRemotes($, dir) : await gitOut($, dir, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
   const urls = (await gitOut($, dir, ['remote', 'get-url', '--push', '--all', name]))?.split('\n').map(url => url.trim())
-  const pinned = repo === undefined ? undefined : (await read($, remoteUrls))[remoteKeyOf(repo, name)]
+  const pinned = repo === undefined ? undefined : (held ?? (await read($, remoteUrls)))[remoteKeyOf(repo, name)]
   return pinned !== undefined && pinned !== '' && urls !== undefined && urls.length > 0 && urls.every(url => url === pinned)
+}
+
+const SAME_NAME_PUSHES: ReadonlySet<string> = new Set(['current', 'matching', 'simple'])
+
+async function bareTargetAt($: EngineInterface, dir: string, branch: string, remote: string): Promise<string | undefined> {
+  const mode = await configValueOf($, dir, 'push.default')
+  if (mode === undefined) return undefined
+  const kind = (mode ?? 'simple').toLowerCase()
+  if (SAME_NAME_PUSHES.has(kind)) return branch
+  if (kind !== 'upstream') return undefined
+  const upstream = await configValueOf($, dir, `branch.${branch}.remote`)
+  const merge = await configValueOf($, dir, `branch.${branch}.merge`)
+  return remote !== '' && upstream === remote && merge?.startsWith('refs/heads/') ? merge.slice('refs/heads/'.length) : undefined
+}
+
+async function landingsAt($: EngineInterface, dir: string, call: PushCall, isStrict: boolean): Promise<MergeTarget[]> {
+  const branch = await gitOut($, dir, ['symbolic-ref', '--short', '-q', 'HEAD'])
+  const remote = call.remote ?? (branch === undefined ? '' : await pushRemoteOfBranch($, dir, branch))
+  const head = remote === '' ? undefined : await gitOut($, dir, ['symbolic-ref', '-q', `refs/remotes/${remote}/HEAD`])
+  const nameOf = (ref: string): string | undefined => {
+    const name = ref === 'HEAD' ? branch : ref.replace(/^refs\/heads\//, '')
+    return name === undefined || name === '' || name === 'HEAD' || name.startsWith('refs/') ? undefined : name
+  }
+  const pairs =
+    call.refs.length === 0
+      ? [{ source: branch, target: branch === undefined ? undefined : nameOf((await bareTargetAt($, dir, branch, remote)) ?? ''), isSpelled: false }]
+      : call.refs.map(ref => {
+          const [source = '', target] = ref.split(':')
+          return { source: nameOf(source), target: target === 'HEAD' ? undefined : nameOf(target ?? source), isSpelled: target !== undefined }
+        })
+  return pairs
+    .filter(({ source, target, isSpelled }) =>
+      target === undefined ? isStrict || isSpelled || source !== undefined : isDefaultRef(target, head) && (source !== target || (isStrict && isSpelled)),
+    )
+    .map(({ source, target }) => ({ refs: source === undefined ? [] : [source], bases: target === undefined ? [] : [target] }))
+}
+
+async function pushLandingsOf($: EngineInterface, line: string): Promise<MergeTarget[][]> {
+  const pushes = pushStatementsOf(line)
+  const cwd = await $.session.cwd()
+  const steps = readLine(line).dir
+  const shared = pushes.length === 1 ? dirOf(steps, cwd, await $.env.get('HOME')) : steps !== undefined && steps !== null && steps.length === 0 ? cwd : undefined
+  const landings: MergeTarget[][] = []
+  for (const push of pushes) {
+    const dir = push.own === null ? undefined : (push.own ?? shared)
+    if (push.call === undefined) continue
+    if (dir === undefined) {
+      if (push.call.refs.some(ref => ref.includes(':'))) landings.push([{ refs: [], bases: [] }])
+      continue
+    }
+    const landed = await landingsAt($, dir, push.call, false)
+    if (landed.length > 0) landings.push(landed)
+  }
+  return landings
 }
 
 async function followsTagsAt($: EngineInterface, dir: string): Promise<boolean | undefined> {
@@ -861,7 +922,7 @@ async function isTagSourceAt($: EngineInterface, dir: string, ref: string): Prom
   return namesTagAt($, dir, [source])
 }
 
-async function unattendedRefusalOf($: EngineInterface, line: string, isLineOnly = false): Promise<string | undefined> {
+async function unattendedRefusalOf($: EngineInterface, line: string, held: Readonly<Record<string, string>>, isLineOnly = false): Promise<string | undefined> {
   const { statements } = parseShell(line)
   const cwd = await $.session.cwd()
   for (const st of statements) {
@@ -892,6 +953,8 @@ async function unattendedRefusalOf($: EngineInterface, line: string, isLineOnly 
     const { call } = push
     if (dir === undefined || call === undefined || push.isTagPush || push.isRecursing) return UNATTENDED_PUSH_REFUSAL
     if (call.remote !== undefined && (await $.process.run(['git', '-C', dir, 'remote', 'get-url', '--push', call.remote], { timeoutMs: 10_000 }).catch(() => undefined))?.exitCode !== 0) return UNATTENDED_PUSH_REFUSAL
+    if (!(await isPinnedPushAt($, dir, call.remote, held))) return UNPINNED_REMOTE_REFUSAL
+    if ((await landingsAt($, dir, call, true)).length > 0) return UNATTENDED_LANDING_REFUSAL
     for (const ref of call.refs) {
       if (await isTagSourceAt($, dir, ref)) return UNATTENDED_PUSH_REFUSAL
     }
@@ -962,12 +1025,12 @@ async function followedTagsAt($: EngineInterface, call: PushCall): Promise<Follo
 
 type PushReading = 'none' | 'ordinary' | 'other' | { refusal: string }
 
-async function pushReadingOf($: EngineInterface, calls: readonly RequestedCall[] | undefined): Promise<PushReading> {
+async function pushReadingOf($: EngineInterface, calls: readonly RequestedCall[] | undefined, held?: Readonly<Record<string, string>>): Promise<PushReading> {
   const pushes = calls?.filter((call): call is PushCall => call.action === 'push')
   if (pushes === undefined) return 'other'
   if (pushes.length === 0) return 'none'
   for (const call of pushes) {
-    if (!(await isOrdinaryShapeAt($, call))) return 'other'
+    if (!(await isOrdinaryShapeAt($, call, held))) return 'other'
   }
   for (const call of pushes) {
     const refusal = followedRefusalOf(await followedTagsAt($, call))
@@ -1063,6 +1126,22 @@ async function pinRemotes($: EngineInterface, dir: string): Promise<string | und
   }
   await update($, remoteUrls, held => ({ ...Object.fromEntries(pins), ...held }))
   return repo
+}
+
+async function pinLineRepos($: EngineInterface, line: string): Promise<void> {
+  const places = gitPlacesOf(line)
+  if (places.length === 0 || pushStatementsOf(line).length > 0) return
+  const home = await $.env.get('HOME')
+  const cwd = await $.session.cwd()
+  const dirs = new Set(places.flatMap(({ moves, cs }) => dirsOf(moves, cwd, home).map(start => cs.reduce<string | undefined>((dir, path) => gitDirOf(dir, path, home), start))))
+  for (const dir of dirs) if (dir?.startsWith('/')) await pinRemotes($, dir).catch(() => undefined)
+}
+
+function gitDirOf(dir: string | undefined, path: string, home: string | undefined): string | undefined {
+  if (/[$`]/.test(path) || (path.startsWith('~') && path !== '~' && !path.startsWith('~/'))) return undefined
+  const expanded = path.startsWith('~') ? (home ? `${home}${path.slice(1)}` : undefined) : path
+  if (expanded === undefined || expanded.startsWith('/')) return expanded
+  return dir === undefined ? undefined : `${dir.replace(/\/+$/, '')}/${expanded}`
 }
 
 async function isPipelineRebase($: EngineInterface, pulls: readonly PullRebase[], agentId: string | undefined): Promise<boolean> {
@@ -2310,7 +2389,7 @@ export const register: Register = on => {
     await orchestratorOn($).catch(() => undefined)
     await drawStatus($)
     const repaired = await repairFalseBare($, await $.session.cwd()).catch(() => undefined)
-    if (sessionAttended) await pinRemotes($, await $.session.cwd()).catch(() => undefined)
+    await pinRemotes($, await $.session.cwd()).catch(() => undefined)
     // Nobody reads a status line or a toast in an unattended run.
     if (sessionAttended) {
       if (repaired !== undefined) $.clock.after(SETTLE_MS, () => $.ui.toast(repairedNotice(repaired), { timeoutMs: 10_000 }))
@@ -2437,25 +2516,28 @@ export const register: Register = on => {
 
   on('tool.call', async ($, e, next) => {
     if (JUDGED_TOOL.test(e.tool)) judging.add(e.tool_use_id)
+    const pinsBefore = e.tool === 'Bash' ? await read($, remoteUrls).catch(() => ({})) : {}
+    if (e.tool === 'Bash') await pinLineRepos($, e.command).catch(() => undefined)
     const verdict = await guardVerdict($, e as Guarded, sessionAttended === true).catch(() => ({ deny: GUARD_FAILED }))
     if (verdict !== undefined && 'deny' in verdict) return { deny: verdict.deny }
     const release = e.tool === 'Bash' ? await releaseRefusalOf($, e.command, e.agentId, sessionAttended).catch(() => GUARD_FAILED) : undefined
     if (release !== undefined) return { deny: release }
     const unread = e.tool === 'Bash' ? await unreadRefusalOf($, e.command, e.agentId, sessionAttended).catch(() => GUARD_FAILED) : undefined
     if (unread !== undefined) return { deny: unread }
-    const pushReading: PushReading = e.tool === 'Bash' ? await pushReadingOf($, plainCallsOf(e.command, 'push')).catch(() => 'other' as const) : 'none'
+    const isGatedLane = e.tool === 'Bash' && (await isCommitGated($, sessionAttended, e.agentId))
+    const isSubAgent = e.tool === 'Bash' && !isGatedLane && (await isSubAgentCaller($, e.agentId))
+    const isUnattendedSession = sessionAttended !== true || (await $.env.get('WORKBENCH_DEV_TEAM_PIPELINE')) === '1'
+    const held = isGatedLane || (isSubAgent && !isUnattendedSession) ? undefined : pinsBefore
+    const pushReading: PushReading = e.tool === 'Bash' ? await pushReadingOf($, plainCallsOf(e.command, 'push'), held).catch(() => 'other' as const) : 'none'
     if (typeof pushReading === 'object') return { deny: pushReading.refusal }
     const isPlainFree = e.tool === 'Bash' && (pushReading === 'none' || pushReading === 'ordinary') && plainCallsOf(e.command, 'commit') !== undefined
     const guarded = e.tool === 'Bash' ? await commitGuardOf($, e.command, e.agentId, sessionAttended, isPlainFree).catch(() => FAILED_REFUSAL.deny) : undefined
     if (guarded !== undefined) return { deny: guarded }
-    const isGatedLane = e.tool === 'Bash' && (await isCommitGated($, sessionAttended, e.agentId))
     const tagged = e.tool === 'Bash' && pushReading === 'other' ? await tagRefusalOf($, e.command, isGatedLane).catch(() => followTagsRefusalOf(undefined)) : undefined
     if (tagged !== undefined) return { deny: tagged }
-    const isSubAgent = e.tool === 'Bash' && !isGatedLane && (await isSubAgentCaller($, e.agentId))
-    const isUnattendedSession = sessionAttended !== true || (await $.env.get('WORKBENCH_DEV_TEAM_PIPELINE')) === '1'
     const unattended =
       e.tool === 'Bash' && !isGatedLane && (!isSubAgent || isUnattendedSession)
-        ? await unattendedRefusalOf($, e.command, isSubAgent).catch(() => UNATTENDED_PUSH_REFUSAL)
+        ? await unattendedRefusalOf($, e.command, pinsBefore, isSubAgent).catch(() => UNATTENDED_PUSH_REFUSAL)
         : undefined
     if (unattended !== undefined) return { deny: unattended }
     const suite = e.tool === 'Bash' ? await suiteRefusalOf($, e.command, e.agentId, sessionAttended).catch(() => GUARD_FAILED) : undefined
@@ -2546,12 +2628,15 @@ export const register: Register = on => {
       const approval = await read($, commitApproval)
       const isHeadPick = approval !== 'none' && ['push', 'rewrite'].includes(approval.action) && approval.line !== e.command
       if (isHeadPick && movesHead(e.command)) return { deny: MOVE_REFUSAL }
-      const pushes = pushReading === 'ordinary' ? 0 : writes.pushes
-      if (pushes + releases + merges.local.length + merges.pr + rewrites + aliases + apiIntoDefault === 0) {
+      const written = pushReading === 'ordinary' ? 0 : writes.pushes
+      if (written + releases + merges.local.length + merges.pr + rewrites + aliases + apiIntoDefault === 0) {
         if (subject !== undefined) return { deny: subject }
         return withScanRecall($, 'Bash', e.command, e.agentId, await next(e))
       }
-      const intoDefault = merges.pr + (await mergesIntoDefault($, merges.local)) - (await catchUpsIntoDefault($, catchUpsOf(e.command)))
+      const landings = written === 0 ? [] : await pushLandingsOf($, e.command)
+      const pushes = Math.max(0, written - landings.length)
+      const mergeTargets = [...merges.targets, ...landings.flat()]
+      const intoDefault = merges.pr + (await mergesIntoDefault($, merges.local)) - (await catchUpsIntoDefault($, catchUpsOf(e.command))) + landings.flat().length
       const committed = { commits: 0, pushes }
       const rebases = await rebasingPullsOf($, pullRebasesOf(e.command))
       const picked = await pickedReleaseOf($, approval, e.command)
@@ -2567,7 +2652,7 @@ export const register: Register = on => {
       const dir = dirOf(steps, await $.session.cwd(), await $.env.get('HOME'))
       const isPaid = approval !== 'none' && isPaidByPick(committed, intoDefault, approval, request)
       if ((isPaid && approval.action === 'merge') || (isLinePaid && approval.kept === 'merge' && intoDefault > 0)) {
-        const target = mergeTargetRefusalOf(approval.names, merges.targets)
+        const target = mergeTargetRefusalOf(approval.names, mergeTargets)
         if (target !== undefined) return { deny: target }
       }
       const rewriteDir = isLinePaid && approval.action === 'rewrite' ? rewriteDirsOf(e.command)[0] : undefined

@@ -59,7 +59,7 @@ export type Bench = {
   // The repository `git -C <dir> rev-parse` reads, by directory: HEAD, and
   // what @{push} points at. A directory not here, or a field left out, makes
   // git fail, as outside a repository or with no push target.
-  repos: Record<string, { head?: string; pushed?: string; upstream?: string; fullNames?: Record<string, string>; fetchSpec?: string; pullRebase?: string | null; branchRebase?: string | null; remote?: string; branch?: string | null; originHead?: string; originUrl?: string; ghResolved?: string | null; remoteUrls?: string | null; remotesShown?: string; commonDir?: string }>
+  repos: Record<string, { head?: string; pushed?: string; upstream?: string; fullNames?: Record<string, string>; fetchSpec?: string; pullRebase?: string | null; branchRebase?: string | null; remote?: string; branch?: string | null; originHead?: string; originUrl?: string; ghResolved?: string | null; remoteUrls?: string | null; remotesShown?: string; commonDir?: string; pushRemote?: string }>
   tops: Record<string, string>
   trees: Record<string, string | null>
   shown?: string
@@ -255,6 +255,13 @@ export function bench(on: On, options: BenchOptions = {}): Bench {
     if (gitAt !== undefined && verb === 'remote') return gitAt.remoteUrls === null ? { value: { ...ran(''), exitCode: 128 } } : { value: ran(urls.map(([name]) => `${name}\n`).join('')) }
     if (gitAt !== undefined && e.argv[3] === 'remote' && e.argv[4] === 'get-url' && e.argv.length === 6) return answer(urls.find(([name]) => name === e.argv[5])?.[1])
     if (gitAt !== undefined && e.argv[3] === 'remote' && e.argv[4] === 'get-url' && e.argv[5] === '--push' && e.argv.length === 7) return answer(urls.find(([name]) => name === e.argv[6])?.[1])
+    if (gitAt?.pushRemote !== undefined) {
+      const short = branchRef(gitAt)?.slice('refs/heads/'.length)
+      if (verb === 'symbolic-ref --short -q HEAD') return answer(short)
+      if (verb === `for-each-ref --format=%(push:remotename) %(push:remoteref) refs/heads/${short}`) return answer(`${gitAt.pushRemote} refs/heads/${short}`)
+      if (verb === 'config --get push.default') return { value: { ...ran(''), exitCode: 1 } }
+      if (e.argv[3] === 'remote' && e.argv[4] === 'get-url' && e.argv[5] === '--push' && e.argv[6] === '--all' && e.argv.length === 8) return answer(urls.find(([name]) => name === e.argv[7])?.[1])
+    }
     if (gitAt !== undefined && e.argv[3] === 'show-ref' && e.argv[4] === '--verify' && e.argv[5] === '--quiet' && e.argv.length === 7) return { value: { ...ran(''), exitCode: e.argv[6] === branchRef(gitAt) ? 0 : 1 } }
     if (gitAt !== undefined && verb === `config --get-all remote.${gitAt.remote ?? 'origin'}.fetch`) return answer(gitAt.fetchSpec)
     if (gitAt !== undefined && verb === 'config --get pull.rebase') return gitAt.pullRebase === null ? { value: { ...ran(''), exitCode: 128 } } : answer(gitAt.pullRebase)

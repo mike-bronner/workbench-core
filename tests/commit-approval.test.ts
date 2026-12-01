@@ -16,6 +16,8 @@ import {
   catchUpsOf,
   commandsOf,
   dirOf,
+  dirsOf,
+  gitPlacesOf,
   headsOf,
   isDefaultBranch,
   mergesOf,
@@ -244,6 +246,31 @@ describe('AC1: a main-session commit runs with no question, a push that is no or
     expect(readLine('cd /a; cd ./b || exit 1; git commit -m x').dir).toEqual(['/a', './b'])
     expect(readLine('true && cd ./sub; git commit -m x').dir).toBeNull()
     expect(readLine('echo "a && b"; cd ./sub; git commit -m x').dir).toBeNull()
+  })
+
+  test('every git statement is placed by the cds before it and its own -C values, whatever its subcommand', () => {
+    expect(gitPlacesOf('cd /other && git remote set-url origin x')).toEqual([{ moves: [{ to: '/other', isSure: true }], cs: [] }])
+    expect(gitPlacesOf('cd /repo/sub && git -C ../other remote add f x')).toEqual([{ moves: [{ to: '/repo/sub', isSure: true }], cs: ['../other'] }])
+    expect(gitPlacesOf('git -C /repo -C ../other status')).toEqual([{ moves: [], cs: ['/repo', '../other'] }])
+    expect(gitPlacesOf('git -C rel status; cd /x; git remote -v')).toEqual([{ moves: [], cs: ['rel'] }, { moves: [{ to: '/x', isSure: true }], cs: [] }])
+  })
+
+  test('a statement after a cd the walk cannot follow is placed in every directory it may run in, and only an unreadable target stays unplaced', () => {
+    const dirs = (line: string) => [line, gitPlacesOf(line).map(place => dirsOf(place.moves, '/repo', HOME))]
+    for (const [line, places] of [
+      ['git fetch && cd /other && git remote set-url origin x', [['/repo'], ['/repo', '/other']]],
+      ['(cd /other && git remote set-url origin x)', [['/repo', '/other']]],
+      ["sh -c 'cd /other && git remote set-url origin x'", [['/repo', '/other']]],
+      ['true | cd ~/other; git remote -v', [['/repo', `${HOME}/other`]]],
+      ['true && cd /x; git remote -v', [['/repo', '/x']]],
+      ['true && cd $D && git remote -v', [['/repo', undefined]]],
+      ['cd $D; cd /x; git remote -v', [['/x']]],
+      ['cd $D && git remote -v', [[undefined]]],
+      ['cd sub && git remote -v', [[undefined]]],
+      ['cd ../x && git remote -v', [[undefined]]],
+    ] as const) {
+      expect(dirs(line)).toEqual([line, places])
+    }
   })
 
   test('a push that fails can be retried under its pick, and one that lands uses the pick up', async ($, on) => {
@@ -736,6 +763,7 @@ describe('AC7: only the lanes that commit unattended by design are exempt from t
 
   test('a claude -p or SDK session commits', async ($, on) => {
     const b = bench(on)
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', branch: 'feat', originHead: 'main', originUrl: 'git@github.com:o/r.git', pushRemote: 'origin' }
     await $.session.start(start(false))
     await $.prompt.submit(prompt('commit the fix', { kind: 'sdk' }))
     expect(await bash($, b, 'git commit -m "fix: 🐛 X."')).toBeUndefined()
@@ -744,7 +772,7 @@ describe('AC7: only the lanes that commit unattended by design are exempt from t
 
   test('the Index pipeline commits, by its session and by its own flag', async ($, on) => {
     const b = bench(on, { env: { HOME, WORKBENCH_DEV_TEAM_PIPELINE: '1' } })
-    b.repos['/repo'] = { head: 'c1', pushed: 'c1', branch: 'feature/12', originHead: 'main', originUrl: 'git@github.com:o/r.git' }
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', branch: 'feature/12', originHead: 'main', originUrl: 'git@github.com:o/r.git', pushRemote: 'origin' }
     await $.session.start(start())
     await $.prompt.submit(prompt('Item ID: 12'))
     expect(await bash($, b, 'git commit -m "fix: 🐛 X."')).toBeUndefined()
@@ -760,13 +788,14 @@ describe('AC7: only the lanes that commit unattended by design are exempt from t
 
   test('a scheduled tick commits, by origin or by wrapper, and the next typed turn is gated again', async ($, on) => {
     const b = bench(on)
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', branch: 'feat', originHead: 'main', originUrl: 'git@github.com:o/r.git', pushRemote: 'origin' }
     await $.session.start(start())
     await $.prompt.submit(prompt('run the tick', { kind: 'scheduled-trigger' }))
     expect(await bash($, b, 'git commit -m "fix: 🐛 X."')).toBeUndefined()
     await $.prompt.submit(prompt('<scheduled-task name="tick">run</scheduled-task>'))
     expect(await bash($, b, 'git push')).toBeUndefined()
     await $.prompt.submit(prompt('back at the desk'))
-    expect(await bash($, b, 'git push')).toMatch(DECLINED.push)
+    expect(await bash($, b, 'git push origin HEAD:other')).toMatch(DECLINED.push)
   })
 
   test('while the lane is unknown, the guard reads a sub-agent and the question check takes the gate\'s side', async ($, on) => {

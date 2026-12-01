@@ -120,7 +120,7 @@ BEFORE=$(cat "$SETTINGS")
 OUT=$(setup leftover-asks)
 case "$OUT" in "⚠  2 leftover"*) ok "two found are counted" ;; *) no "two found are counted — got: $OUT" ;; esac
 check "it removes nothing" "$(cat "$SETTINGS")" "$BEFORE"
-case "$OUT" in *"only ever adds"*) no "the report says the merge only adds" ;; *"removes no rule but the three retired commit ask rules"*) ok "the report names the one removal the merge makes" ;; *) no "the report names the one removal the merge makes — got: $OUT" ;; esac
+case "$OUT" in *"only ever adds"*) no "the report says the merge only adds" ;; *"removes no rule but the six retired commit and push ask rules"*) ok "the report names the removals the merge makes" ;; *) no "the report names the removals the merge makes — got: $OUT" ;; esac
 
 echo "cap-mcp-output (Step 2g):"
 fresh

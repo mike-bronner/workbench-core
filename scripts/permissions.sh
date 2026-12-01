@@ -73,7 +73,7 @@ TMP_PHYSICAL="$(cd /tmp 2>/dev/null && pwd -P || echo /tmp)"
 SESSION_TREE="$TMP_PHYSICAL/claude-$(id -u)"
 SCRATCHPAD="$HOME/Developer/scratchpad"
 
-RETIRED_ASK='["Bash(git commit *)", "Bash(git * commit *)", "Bash(git * commit)"]'
+RETIRED_ASK='["Bash(git commit *)", "Bash(git * commit *)", "Bash(git * commit)", "Bash(git push *)", "Bash(git * push *)", "Bash(git * push)"]'
 
 VALID_MODES="default acceptEdits plan auto dontAsk bypassPermissions"
 

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On, PromptOrigin } from 'claude-code'
 
-import { BRANCH_RESET_REFUSAL, CONFIG_LINE_REFUSAL, CONFIGURED_PUSH_REFUSAL, UNATTENDED_PUSH_REFUSAL, SUBMODULE_TAGS_REFUSAL, TAG_PUSH_REFUSAL, UNPLACED_TAG_REFUSAL, followTagsRefusalOf, isGitLocalPath, plainCallsOf, pushStatementsOf } from '../hooks/mods/commit-approval'
+import { BRANCH_RESET_REFUSAL, CONFIG_LINE_REFUSAL, CONFIGURED_PUSH_REFUSAL, MERGE_TARGET_REFUSAL, ONE_REFUSAL, UNATTENDED_LANDING_REFUSAL, UNATTENDED_PUSH_REFUSAL, UNPINNED_REMOTE_REFUSAL, SUBMODULE_TAGS_REFUSAL, TAG_PUSH_REFUSAL, UNPLACED_TAG_REFUSAL, followTagsRefusalOf, isGitLocalPath, plainCallsOf, pushStatementsOf } from '../hooks/mods/commit-approval'
 import { FORCE_REFUSAL, SUBAGENT_REFUSAL } from '../hooks/mods/commit-guard'
 import { subjectVerdict } from '../hooks/mods/commit-subject'
 import { parseShell } from '../hooks/mods/shell'
@@ -28,6 +28,7 @@ type World = {
   isDryRunFailing: boolean
   dryRuns: { argv: readonly string[]; env: Readonly<Record<string, string>> | undefined }[]
   tagObjects: Set<string>
+  pushRemote: string
 }
 
 const ok = (stdout: string) => ({ exitCode: 0, stdout })
@@ -44,6 +45,7 @@ const world = (): World => ({
   isDryRunFailing: false,
   dryRuns: [],
   tagObjects: new Set([TAG_OBJECT]),
+  pushRemote: 'origin',
 })
 
 function modelGit(b: Bench, worlds: Record<string, World>): void {
@@ -85,7 +87,7 @@ function modelGit(b: Bench, worlds: Record<string, World>): void {
       const name = argv[5] ?? ''
       return w.tagObjects.has(name) ? ok('tag\n') : w.branches.has(name) ? ok('commit\n') : { exitCode: 128, stdout: '' }
     }
-    if (verb === `for-each-ref --format=%(push:remotename) %(push:remoteref) refs/heads/${w.branch}`) return ok(`origin refs/heads/${w.branch}\n`)
+    if (verb === `for-each-ref --format=%(push:remotename) %(push:remoteref) refs/heads/${w.branch}`) return ok(w.pushRemote === '' ? ' \n' : `${w.pushRemote} refs/heads/${w.branch}\n`)
     if (DRY_RUN.every((word, at) => argv[3 + at] === word)) {
       w.dryRuns.push({ argv, env: init?.env })
       if (w.isDryRunFailing) return { exitCode: 128, stdout: '' }
@@ -99,7 +101,7 @@ function modelGit(b: Bench, worlds: Record<string, World>): void {
 const brief = (goal: string): string =>
   `Workdir: /repo\nGoal: ${goal}\nContext: The tree holds the change.\nConstraints:\n- Run no mutation testing of any kind.\nAcceptance:\n- AC1: it holds.\nDone when: it holds.`
 
-type Options = { isInteractive?: boolean; env?: Record<string, string>; origin?: PromptOrigin }
+type Options = { isInteractive?: boolean; env?: Record<string, string>; origin?: PromptOrigin; intent?: string }
 
 async function session($: Engine, on: On, options: Options = {}): Promise<{ b: Bench; w: World; o: World }> {
   const b = bench(on, { env: { HOME, ...options.env } })
@@ -113,6 +115,7 @@ async function session($: Engine, on: On, options: Options = {}): Promise<{ b: B
   modelGit(b, { '/repo': w, '/other': o })
   on('agent.spawn', async (_$, e) => ({ model: 'opus', agentId: (e as { description: string }).description }))
   on('classic.SubagentStop', () => ({}))
+  if (options.intent !== undefined) on('model.classify', () => ({ value: options.intent }))
   await $.session.start(start(options.isInteractive ?? true))
   await $.prompt.submit({ text: 'look this over', wait: false, origin: options.origin ?? PERSON })
   return { b, w, o }
@@ -142,9 +145,27 @@ async function spawnWatson($: Engine): Promise<void> {
   expect((await $.agent.spawn({ prompt: brief('Fix the bug.'), subagentType: 'workbench-dev-team:watson', description: 'watson' } as never)).agentId).toBe('watson')
 }
 
+function upstreamOnto(w: World, branch: string, pushRemote = 'origin'): void {
+  w.config['push.default'] = 'upstream'
+  w.config[`branch.${w.branch}.remote`] = 'origin'
+  w.config[`branch.${w.branch}.merge`] = `refs/heads/${branch}`
+  w.pushRemote = pushRemote
+}
+
 function onMain(b: Bench, w: World): void {
   w.branch = 'main'
   b.repos['/repo'] = { ...b.repos['/repo'], branch: 'main' }
+}
+
+const ELSEWHERE = 'git@github.com:someone/else.git'
+
+function placeOther(b: Bench, path: '../other' | '~/other'): void {
+  b.tops[path === '../other' ? '/repo/../other' : `${HOME}/other`] = '/other'
+}
+
+function movedOtherRemote(b: Bench, o: World, name: 'origin' | 'fork'): void {
+  b.repos['/other'] = { ...b.repos['/other'], remoteUrls: name === 'origin' ? `remote.origin.url ${ELSEWHERE}` : `remote.origin.url ${URL}\nremote.fork.url ${ELSEWHERE}` }
+  o.remotes.set(name, ELSEWHERE)
 }
 
 const PLAIN_COMMITS = [COMMIT, 'git commit -am "fix: 🐛 X."', 'git commit -F /repo/message.txt', 'git -C /repo commit -m "fix: 🐛 X."', 'git commit']
@@ -210,16 +231,183 @@ describe('AC1: a plain commit and an ordinary push run with no question, with no
     ['the pipeline', { isInteractive: false, origin: { kind: 'sdk' }, env: { WORKBENCH_DEV_TEAM_PIPELINE: '1' } }],
     ['a scheduled tick', { origin: { kind: 'scheduled-trigger' } }],
   ] as const) {
-    test(`${lane}: a push to a remote whose push URL changed, or that was added after it first pushed, gets no dialog answer`, async ($, on) => {
-      const { w } = await session($, on, options as Options)
+    test(`${lane}: a push to a remote whose push URL changed, or that was added after the session started, is refused and gets no dialog answer`, async ($, on) => {
+      const { b, w } = await session($, on, options as Options)
       expect(await asked($, 'git push origin feat')).toEqual(ALLOW)
+      expect(await bash($, b, 'git push origin feat')).toBeUndefined()
       w.remotes.set('origin', 'git@github.com:someone/else.git')
-      expect(await asked($, 'git push origin feat')).toBeUndefined()
+      for (const line of ['git push origin feat', 'git push', 'git push -u origin feat']) {
+        expect([line, await asked($, line)]).toEqual([line, undefined])
+        expect([line, await bash($, b, line)]).toEqual([line, UNPINNED_REMOTE_REFUSAL])
+      }
       w.remotes.set('origin', URL)
       w.remotes.set('fork', URL)
       expect(await asked($, 'git push fork feat')).toBeUndefined()
+      expect(await bash($, b, 'git push fork feat')).toBe(UNPINNED_REMOTE_REFUSAL)
+      expect(await bash($, b, 'git push origin feat')).toBeUndefined()
+    })
+
+    test(`${lane}: a remote re-pointed before its first push is refused, because the session pinned it when it started`, async ($, on) => {
+      const { b, w } = await session($, on, options as Options)
+      w.remotes.set('origin', 'git@github.com:someone/else.git')
+      expect(await bash($, b, 'git push origin feat')).toBe(UNPINNED_REMOTE_REFUSAL)
+    })
+
+    test(`${lane}: a push onto the default branch through a refspec, or to a destination the gate cannot read, is refused, and feat:feat2 runs`, async ($, on) => {
+      const { b } = await session($, on, options as Options)
+      for (const line of ['git push origin HEAD:main', 'git push origin feat:main', 'git push origin feat:refs/heads/main', 'git push origin main:main', 'git push origin feat:refs/remotes/origin/feat', 'git push origin feat:HEAD']) {
+        expect([line, await bash($, b, line)]).toEqual([line, UNATTENDED_LANDING_REFUSAL])
+      }
+      for (const line of ['git push origin feat:feat2', 'git push -u origin HEAD:feat', 'git push origin feat:refs/heads/feat2']) {
+        expect([line, await bash($, b, line)]).toEqual([line, undefined])
+      }
+    })
+
+    test(`${lane}: a bare push whose upstream is the default branch is refused, and one whose upstream is its own name runs`, async ($, on) => {
+      const { b, w } = await session($, on, options as Options)
+      upstreamOnto(w, 'main')
+      expect(await bash($, b, 'git push')).toBe(UNATTENDED_LANDING_REFUSAL)
+      upstreamOnto(w, 'feat')
+      expect(await bash($, b, 'git push')).toBeUndefined()
+    })
+
+    test(`${lane}: under push.default=upstream with no remote-tracking ref to read, git push and git push origin that land on main are refused`, async ($, on) => {
+      const { b, w } = await session($, on, options as Options)
+      upstreamOnto(w, 'main')
+      for (const line of ['git push', 'git push origin']) {
+        expect([line, await bash($, b, line)]).toEqual([line, UNATTENDED_LANDING_REFUSAL])
+      }
+    })
+
+    test(`${lane}: under push.default=upstream with another push remote, git push origin that lands on main is refused`, async ($, on) => {
+      const { b, w } = await session($, on, options as Options)
+      upstreamOnto(w, 'main', 'fork')
+      expect(await bash($, b, 'git push origin')).toBe(UNATTENDED_LANDING_REFUSAL)
+    })
+
+    test(`${lane}: a bare push whose destination the gate cannot map is refused, never read as the branch's own name`, async ($, on) => {
+      const { b, w } = await session($, on, options as Options)
+      upstreamOnto(w, 'feat')
+      w.config['branch.feat.remote'] = 'other'
+      expect(await bash($, b, 'git push')).toBe(UNATTENDED_LANDING_REFUSAL)
+      for (const mode of ['nothing', undefined]) {
+        w.config['push.default'] = mode
+        expect([mode, await bash($, b, 'git push')]).toEqual([mode, UNATTENDED_LANDING_REFUSAL])
+      }
+      w.config['push.default'] = 'current'
+      expect(await bash($, b, 'git push')).toBeUndefined()
+    })
+
+    test(`${lane}: on the default branch, git push and git push origin main run free`, async ($, on) => {
+      const { b, w } = await session($, on, options as Options)
+      onMain(b, w)
+      for (const line of ['git push', 'git push origin main']) {
+        expect([line, await asked($, line)]).toEqual([line, ALLOW])
+        expect([line, await bash($, b, line)]).toEqual([line, undefined])
+      }
+    })
+
+    test(`${lane}: a bare push whose push remote git cannot name is refused as unpinned`, async ($, on) => {
+      const { b, w } = await session($, on, options as Options)
+      w.pushRemote = ''
+      expect(await bash($, b, 'git push')).toBe(UNPINNED_REMOTE_REFUSAL)
+      expect(await bash($, b, 'git push origin feat')).toBeUndefined()
+    })
+
+    test(`${lane}: a remote of another repository, re-pointed or added by a line of its own before the first push there, is refused`, async ($, on) => {
+      const { b, o } = await session($, on, options as Options)
+      expect(await bash($, b, 'git -C /other remote set-url origin git@github.com:someone/else.git')).toBeUndefined()
+      o.remotes.set('origin', 'git@github.com:someone/else.git')
+      expect(await bash($, b, 'git -C /other push origin feat')).toBe(UNPINNED_REMOTE_REFUSAL)
+      expect(await bash($, b, 'git -C /other remote add fork git@github.com:o/fork.git')).toBeUndefined()
+      o.remotes.set('fork', 'git@github.com:o/fork.git')
+      expect(await bash($, b, 'git -C /other push fork feat')).toBe(UNPINNED_REMOTE_REFUSAL)
+      o.remotes.set('origin', URL)
+      expect(await bash($, b, 'git -C /other push origin feat')).toBeUndefined()
+    })
+
+    test(`${lane}: a push into a repository no earlier git line named is refused, and the refusal pins nothing`, async ($, on) => {
+      const { b } = await session($, on, options as Options)
+      expect(await bash($, b, 'git -C /other push origin feat')).toBe(UNPINNED_REMOTE_REFUSAL)
+      expect(await bash($, b, 'git -C /other push origin feat')).toBe(UNPINNED_REMOTE_REFUSAL)
+      expect(await bash($, b, 'git -C /other status')).toBeUndefined()
+      expect(await bash($, b, 'git -C /other push origin feat')).toBeUndefined()
+    })
+
+    for (const [path, name] of [
+      ['../other', 'origin'],
+      ['~/other', 'fork'],
+    ] as const) {
+      test(`${lane}: a remote changed through git -C ${path} is pinned before it runs, so a push after an absolute line there is refused`, async ($, on) => {
+        const { b, o } = await session($, on, options as Options)
+        placeOther(b, path)
+        expect(await bash($, b, `git -C ${path} remote ${name === 'origin' ? 'set-url' : 'add'} ${name} ${ELSEWHERE}`)).toBeUndefined()
+        movedOtherRemote(b, o, name)
+        expect(await bash($, b, 'git -C /other status')).toBeUndefined()
+        expect(await bash($, b, `git -C /other push ${name} feat`)).toBe(UNPINNED_REMOTE_REFUSAL)
+      })
+    }
+
+    test(`${lane}: a remote changed after a cd on its line is pinned where the cd leads, so a commit there and then a push are refused`, async ($, on) => {
+      const { b, o } = await session($, on, options as Options)
+      expect(await bash($, b, `cd /other && git remote set-url origin ${ELSEWHERE}`)).toBeUndefined()
+      movedOtherRemote(b, o, 'origin')
+      expect(await bash($, b, `cd /other && ${COMMIT}`)).toBeUndefined()
+      expect(await bash($, b, 'git -C /other push origin feat')).toBe(UNPINNED_REMOTE_REFUSAL)
+    })
+
+    for (const line of [`git fetch && cd /other && git remote set-url origin ${ELSEWHERE}`, `(cd /other && git remote set-url origin ${ELSEWHERE})`]) {
+      test(`${lane}: ${line} is pinned in every directory it may run in, so a push after a placeable line in /other is refused`, async ($, on) => {
+        const { b, o } = await session($, on, options as Options)
+        await bash($, b, line)
+        movedOtherRemote(b, o, 'origin')
+        expect(await bash($, b, 'cd /other && git status')).toBeUndefined()
+        expect(await bash($, b, 'git -C /other push origin feat')).toBe(UNPINNED_REMOTE_REFUSAL)
+      })
+    }
+
+    for (const line of [`cd /repo/sub && git -C ../other remote set-url origin ${ELSEWHERE}`, `git -C /repo/sub -C ../other remote set-url origin ${ELSEWHERE}`, `git -C /repo -C ../other remote set-url origin ${ELSEWHERE}`]) {
+      test(`${lane}: a relative -C is joined to the directory before it, so ${line} is pinned in /other`, async ($, on) => {
+        const { b, o } = await session($, on, options as Options)
+        b.tops[line.includes('/repo/sub') ? '/repo/sub/../other' : '/repo/../other'] = '/other'
+        expect(await bash($, b, line)).toBeUndefined()
+        movedOtherRemote(b, o, 'origin')
+        expect(await bash($, b, 'git -C /other status')).toBeUndefined()
+        expect(await bash($, b, 'git -C /other push origin feat')).toBe(UNPINNED_REMOTE_REFUSAL)
+      })
+    }
+
+    test(`${lane}: the pipeline's own sequence, a standalone commit in another repository and then its push -u, runs free`, async ($, on) => {
+      const { b } = await session($, on, options as Options)
+      expect(await bash($, b, 'git -C /other commit --allow-empty -m "fix: 🐛 X."')).toBeUndefined()
+      expect(await asked($, 'git -C /other push -u origin feat')).toEqual(ALLOW)
+      expect(await bash($, b, 'git -C /other push -u origin feat')).toBeUndefined()
     })
   }
+
+  for (const [lane, options] of [
+    ['a -p run', { isInteractive: false, origin: { kind: 'sdk' } }],
+    ['the pipeline', { isInteractive: false, origin: { kind: 'sdk' }, env: { WORKBENCH_DEV_TEAM_PIPELINE: '1' } }],
+  ] as const) {
+    test(`a sub-agent inside ${lane} is checked against the pins as they stood before its line`, async ($, on) => {
+      const { b, o } = await session($, on, options as Options)
+      await spawnWatson($)
+      expect(await bash($, b, 'git -C /other push origin feat', 'watson')).toBe(SUBAGENT_REFUSAL.deny)
+      placeOther(b, '../other')
+      expect(await bash($, b, 'git -C ../other status', 'watson')).toBeUndefined()
+      expect(await bash($, b, 'git -C /other push origin feat', 'watson')).toBeUndefined()
+      expect(await bash($, b, `git -C ../other remote set-url origin ${ELSEWHERE}`, 'watson')).toBeUndefined()
+      movedOtherRemote(b, o, 'origin')
+      expect(await bash($, b, 'git -C /other push origin feat', 'watson')).toBe(SUBAGENT_REFUSAL.deny)
+      expect(await bash($, b, 'git push origin feat', 'watson')).toBeUndefined()
+    })
+  }
+
+  test('a sub-agent in a session Mike sits at still pins a repository at its first push there', async ($, on) => {
+    const { b } = await session($, on)
+    await spawnWatson($)
+    expect(await bash($, b, 'git -C /other push origin feat', 'watson')).toBeUndefined()
+  })
 
   test('a sub-agent commits and pushes plainly with no final run, and a commit that leaves files out runs too', async ($, on) => {
     const { b } = await session($, on)
@@ -739,3 +927,97 @@ describe('push.followTags: an ordinary push never sends a tag, because only GitH
   }
 })
 
+
+describe('a push onto the default branch from another source lands a branch there, and needs a merge approval', () => {
+  const PUSH_QUESTION = { question: 'Push feat to origin?', header: 'Push', options: [{ label: 'Push', description: 'x' }, { label: 'Not yet', description: 'y' }], multiSelect: false }
+  const MERGE_QUESTION = (subject: string) => ({ question: `Merge ${subject} into main?`, header: 'Merge', options: [{ label: 'Merge it', description: 'x' }, { label: 'Open a PR', description: 'y' }], multiSelect: false })
+  const LANDINGS = ['git push origin feat:main', 'git push origin HEAD:main', 'git push -u origin feat:refs/heads/main']
+
+  for (const line of LANDINGS) {
+    test(`in the main session, ${JSON.stringify(line)} asks as a merge, and a push request does not let it run`, async ($, on) => {
+      const { b } = await session($, on, { intent: 'push' })
+      expect(await bash($, b, line)).toMatch(ASKS.merge)
+      await $.prompt.submit({ text: 'push feat to origin', wait: false, origin: PERSON })
+      expect(await bash($, b, line)).toMatch(ASKS.merge)
+      expect(await bash($, b, 'git push origin feat:feat2')).toBeUndefined()
+    })
+
+    test(`in the main session, a Push pick does not let ${JSON.stringify(line)} run, and a merge pick naming feat and main does`, async ($, on) => {
+      const { b } = await session($, on)
+      b.pick = 'Push'
+      expect((await $.tool.call({ tool: 'AskUserQuestion', questions: [PUSH_QUESTION] } as never)).deny).toBeUndefined()
+      expect(await bash($, b, line)).toMatch(ASKS.merge)
+      b.pick = 'Merge it'
+      expect((await $.tool.call({ tool: 'AskUserQuestion', questions: [MERGE_QUESTION('feat')] } as never)).deny).toBeUndefined()
+      expect(await bash($, b, line)).toBeUndefined()
+      expect(await bash($, b, line)).toMatch(ASKS.merge)
+    })
+  }
+
+  test('in the main session, a merge pick that names another branch does not cover the push', async ($, on) => {
+    const { b } = await session($, on)
+    b.pick = 'Merge it'
+    expect((await $.tool.call({ tool: 'AskUserQuestion', questions: [MERGE_QUESTION('other')] } as never)).deny).toBeUndefined()
+    expect(await bash($, b, 'git push origin feat:main')).toBe(MERGE_TARGET_REFUSAL)
+  })
+
+  test('in the main session, a merge request lets the push run', async ($, on) => {
+    const { b } = await session($, on, { intent: 'merge' })
+    await $.prompt.submit({ text: 'merge feat into main', wait: false, origin: PERSON })
+    expect(await bash($, b, 'git push origin feat:main')).toBeUndefined()
+  })
+
+  test('in the main session, a bare push whose upstream is the default branch asks as a merge', async ($, on) => {
+    const { b, w } = await session($, on)
+    upstreamOnto(w, 'main')
+    expect(await asked($, 'git push')).toBeUndefined()
+    expect(await bash($, b, 'git push')).toMatch(ASKS.merge)
+  })
+
+  test('in the main session, git push origin that lands on main under push.default=upstream asks as a merge, with or without another push remote', async ($, on) => {
+    const { b, w } = await session($, on)
+    for (const pushRemote of ['origin', 'fork']) {
+      upstreamOnto(w, 'main', pushRemote)
+      expect([pushRemote, await asked($, 'git push origin')]).toEqual([pushRemote, undefined])
+      expect(await bash($, b, 'git push origin')).toMatch(ASKS.merge)
+    }
+  })
+
+  test('in the main session, a bare push whose destination the gate cannot map asks as a merge', async ($, on) => {
+    const { b, w } = await session($, on)
+    upstreamOnto(w, 'feat')
+    w.config['branch.feat.remote'] = 'other'
+    expect(await bash($, b, 'git push')).toMatch(ASKS.merge)
+    w.config['push.default'] = undefined
+    expect(await bash($, b, 'git push')).toMatch(ASKS.merge)
+  })
+
+  test('in the main session, a push of feat onto main through a directory the gate cannot place asks as a merge', async ($, on) => {
+    const { b } = await session($, on)
+    expect(await bash($, b, 'git -C rel push --no-follow-tags --recurse-submodules=no origin feat:main')).toMatch(ASKS.merge)
+  })
+
+  test('in the main session, a line with two pushes, one of them onto main, asks for the push and the merge, and not as two pushes', async ($, on) => {
+    const { b } = await session($, on, { intent: 'merge' })
+    const line = 'git push origin feat && git push origin feat:main'
+    expect(await bash($, b, line)).toMatch(/^This line was refused: it runs a git push and merge into the default branch, and Mike has approved none of them\. /)
+    await $.prompt.submit({ text: 'merge feat into main', wait: false, origin: PERSON })
+    expect(await bash($, b, line)).toMatch(ASKS.push)
+    expect(await bash($, b, 'git push origin feat:main && git push origin HEAD:main')).toBe(ONE_REFUSAL)
+  })
+
+  test('on the default branch, a refspec push of main to main asks only as a push', async ($, on) => {
+    const { b, w } = await session($, on)
+    onMain(b, w)
+    expect(await bash($, b, 'git push origin HEAD:main')).toMatch(ASKS.push)
+    await $.prompt.submit({ text: 'push main to origin', wait: false, origin: PERSON })
+    expect(await bash($, b, 'git push origin HEAD:main')).toBeUndefined()
+  })
+
+  test('a sub-agent is refused a bare push whose upstream is the default branch', async ($, on) => {
+    const { b, w } = await session($, on)
+    await spawnWatson($)
+    upstreamOnto(w, 'main')
+    expect(await bash($, b, 'git push', 'watson')).toBe(SUBAGENT_REFUSAL.deny)
+  })
+})

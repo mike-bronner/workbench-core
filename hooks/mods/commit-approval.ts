@@ -201,7 +201,9 @@ export type Commit = { dir: readonly string[] | null; args: readonly string[] | 
 export type Line = { writes: Writes; dir: readonly string[] | null | undefined; commit?: Commit }
 // `isUnfollowed` is set by any directory change the walk does not record.
 // `isCompat` reads the line as the gate before the shared reader did (readLine).
-type Walk = { writes: Writes; cds: string[]; dir: string[] | null | undefined; commit?: Commit; isUnfollowed: boolean; isCompat: boolean }
+type Move = { to: string; isSure: boolean }
+type GitPlace = { moves: readonly Move[]; cs: readonly string[] }
+type Walk = { writes: Writes; cds: string[]; dir: string[] | null | undefined; commit?: Commit; gits?: GitPlace[]; moves?: Move[]; isUnfollowed: boolean; isCompat: boolean }
 
 // The command words that move the shell or change its environment: a
 // directory change, or a sourced file, which may set GIT_DIR.
@@ -234,6 +236,12 @@ const ENV_CHDIR = /^(-[A-Za-z]*C|--chdir(=|$))/
 const stepsOf = (steps: string[]): string[] | null =>
   steps.some(step => step.includes('$') || step === '-' || isEscaped(step)) ? null : steps
 
+function moveOf(words: readonly string[]): string {
+  const target = words.slice(1).find(word => !word.startsWith('-') || word === '-') ?? '~'
+  const isPlainPushd = words.length === 2 && !/^[+-]/.test(words[1] ?? '')
+  return isBareRelative(target) || (nameOf(words[0] ?? '') === 'pushd' && !isPlainPushd) ? UNKNOWN : target
+}
+
 function found(walk: Walk, writes: Writes, steps: string[], args: readonly string[] | null = null): void {
   walk.writes = sum(walk.writes, writes)
   if (walk.dir === undefined) walk.dir = stepsOf(steps)
@@ -261,13 +269,15 @@ function walkCommand(words: readonly string[], depth: number, isHere: boolean, w
   const placeAt = words.findIndex((word, j) => PLACE_WORDS.has(nameOf(word)) && isCommandWord(words, j))
   const head = nameOf(words[0] ?? '')
   if (placeAt === 0 && isHere && !isEscaped(words[0] ?? '') && (head === 'cd' || head === 'pushd')) {
-    const target = words.slice(1).find(word => !word.startsWith('-') || word === '-') ?? '~'
-    const isPlainPushd = words.length === 2 && !/^[+-]/.test(words[1] ?? '')
-    const isUnknown = isBareRelative(target) || (head === 'pushd' && !isPlainPushd)
-    walk.cds.push(isUnknown ? UNKNOWN : target)
+    const to = moveOf(words)
+    walk.cds.push(to)
+    walk.moves?.push({ to, isSure: true })
     return
   }
-  if (placeAt !== -1) walk.isUnfollowed = true
+  if (placeAt !== -1) {
+    walk.isUnfollowed = true
+    if (['cd', 'pushd'].includes(nameOf(words[placeAt] ?? ''))) walk.moves?.push({ to: moveOf(words.slice(placeAt)), isSure: false })
+  }
   let i = 0
   while (i < words.length) {
     const word = words[i] as string
@@ -313,6 +323,7 @@ function walkCommand(words: readonly string[], depth: number, isHere: boolean, w
       return
     }
     if (!word.startsWith('-')) {
+      walk.gits?.push({ moves: [...(walk.moves ?? [])], cs: steps.slice(walk.cds.length) })
       const sub = word.toLowerCase()
       if (sub === 'commit') found(walk, { commits: 1, pushes: 0 }, steps, words.slice(i + 1))
       else if (sub === 'push') found(walk, { commits: 0, pushes: 1 }, steps)
@@ -383,6 +394,21 @@ export function readLine(line: string): Line {
   const isSame = JSON.stringify(exact) === JSON.stringify(compat)
   const commit = writes.commits === 0 ? {} : { commit: isSame && exact.commit ? exact.commit : { dir: null, args: null } }
   return { writes, dir: isSame ? exact.dir : writes.commits + writes.pushes > 0 ? null : undefined, ...commit }
+}
+
+export function gitPlacesOf(line: string): readonly GitPlace[] {
+  const walk: Walk = { writes: NONE, cds: [], dir: undefined, gits: [], moves: [], isUnfollowed: false, isCompat: false }
+  walkLine(line, 0, true, walk)
+  return walk.gits ?? []
+}
+
+export function dirsOf(moves: readonly Move[], cwd: string, home: string | undefined): readonly (string | undefined)[] {
+  let dirs: (string | undefined)[] = [cwd]
+  for (const { to, isSure } of moves) {
+    const moved = dirs.map(dir => (stepsOf([to]) === null || (dir === undefined && !/^[/~]/.test(to)) ? undefined : dirOf([to], dir ?? '/', home)))
+    dirs = [...new Set(isSure ? moved : [...dirs, ...moved])]
+  }
+  return dirs
 }
 
 // How many commits and pushes a Bash command line runs.
@@ -1624,6 +1650,19 @@ export const UNATTENDED_PUSH_REFUSAL =
   `as \`git push\` in a repository the gate can place, with no option but ${PUSH_OPTIONS_TEXT}, a configured remote, and existing local branches or \`HEAD\`. ` +
   'A tag write on the line, a git alias the gate cannot read, `git send-pack`, `git http-push` and a GitHub API write ' +
   'of a tag are refused here.'
+
+export const UNPINNED_REMOTE_REFUSAL =
+  'This git push was refused: a push URL of its remote is not the one the session first saw, such as after `git remote set-url`, ' +
+  'or the remote was added after the session started, or the gate cannot name the remote, as for a bare `git push` on a branch with no upstream. ' +
+  'The session records the remotes of a repository when it starts and when a git line that holds no push first names that repository, ' +
+  'so a push into a repository no earlier git line named is refused too. ' +
+  'A `-p` run, the pipeline and a scheduled tick push only to a named remote whose every push URL is the one the session first saw. ' +
+  'Name the remote, such as `git push -u origin <branch>`, or report the push to the session that dispatched you.'
+
+export const UNATTENDED_LANDING_REFUSAL =
+  'This git push was refused: its destination is the default branch, from a refspec or another source, or a destination the gate cannot read. ' +
+  'A `-p` run, the pipeline and a scheduled tick never land a branch on the default branch. ' +
+  'Push the branch to its own name, such as `git push origin feat`, and open a pull request.'
 
 export const CONFIG_LINE_REFUSAL =
   'This git push was refused: its line also changes git configuration or the environment, through `git config`, `git remote`, ' +

@@ -526,9 +526,11 @@ describe('the commit guard in the hooks module: each lane reaches it', () => {
 
   test('the pipeline commits and pushes plainly, holds a commit subject to the format, and merges nothing', async ($, on) => {
     const b = bench(on, { env: { HOME, WORKBENCH_DEV_TEAM_PIPELINE: '1', CLAUDE_CODE_AGENT: 'watson' } })
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', branch: 'feature/12', originHead: 'main', originUrl: 'git@github.com:o/r.git', pushRemote: 'origin' }
     await $.session.start(start(false))
     await $.prompt.submit({ text: 'Item ID: 12', wait: false, origin: { kind: 'sdk' } })
     expect(await refusalOf($, b, 'git commit -m "fix: 🐛 Fix x."')).toBeUndefined()
+    expect(await refusalOf($, b, 'git push -u origin feature/12')).toBeUndefined()
     expect(await refusalOf($, b, 'git push')).toBeUndefined()
     expect(await refusalOf($, b, 'git commit -m "fix: 🐛 Fix x"')).toContain('the description does not end with a period')
     expect(await refusalOf($, b, 'gh pr merge 5')).toBe(MERGE_REFUSAL.deny)

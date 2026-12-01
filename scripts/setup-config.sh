@@ -183,7 +183,7 @@ cmd_leftover_asks() {
   else
     echo "⚠  $scoped leftover scope-able entr(ies) in permissions.ask, from a setup run before they were dropped."
     echo "   They prompt regardless of where the command acts, and a matching ask rule still prompts even when a PreToolUse hook returned \"allow\" — so the guard's permit cannot show through while they are there."
-    echo "   This merge removes no rule but the three retired commit ask rules, so it leaves these. Delete them BY HAND from permissions.ask in:"
+    echo "   This merge removes no rule but the six retired commit and push ask rules, so it leaves these. Delete them BY HAND from permissions.ask in:"
     echo "     $SETTINGS"
   fi
 }

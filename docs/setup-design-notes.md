@@ -122,7 +122,11 @@ push or a delete, and the `tool.call` gate refuses, in every lane, a push that
 would send a tag through `push.followTags`. In a `-p` run, the pipeline and a
 scheduled tick it also refuses an explicit tag push, a push to a remote whose
 push URL is not the one the session first saw, and a push onto the default
-branch through a refspec or an upstream setting. In Mike's turn an explicit tag
+branch from another branch, through a refspec such as `feat:main` or an
+upstream setting. A refspec whose destination is the default branch, such as
+`HEAD:main`, is refused there too. A push of the default branch to its own
+name, such as `git push origin main` with the default branch checked out, runs
+free. In Mike's turn an explicit tag
 push runs only when his request or pick approves it.
 It carries no rule for `gh pr create` either, because that rule would raise a
 prompt nothing answers. `hooks/test-permissions.sh` asserts the five rules and

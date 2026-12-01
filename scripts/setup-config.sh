@@ -10,7 +10,7 @@
 #   provision-token ...  Step 2b: mint the memory server's bearer token, and
 #                        put it (and a non-default port) in settings.json .env
 #   leftover-asks        Step 2c.3: report the five ask rules an older setup
-#                        installed, which the rails merge cannot remove
+#                        installed
 #   cap-mcp-output       Step 2g: set MAX_MCP_OUTPUT_TOKENS when it is unset
 #   unsplice-claude-md   Step 2h: take the block an older warmup spliced into
 #                        ~/.claude/CLAUDE.md out of it, and nothing else
@@ -171,8 +171,6 @@ cmd_provision_token() {
   echo "token provisioned in $SETTINGS"
 }
 
-# Step 2c.3. The rails merge only adds, so these five, from a setup before they
-# were dropped, stay until the user deletes them by hand.
 cmd_leftover_asks() {
   local scoped
   scoped=$(jq -r '[.permissions.ask[]? | select(
@@ -185,7 +183,7 @@ cmd_leftover_asks() {
   else
     echo "⚠  $scoped leftover scope-able entr(ies) in permissions.ask, from a setup run before they were dropped."
     echo "   They prompt regardless of where the command acts, and a matching ask rule still prompts even when a PreToolUse hook returned \"allow\" — so the guard's permit cannot show through while they are there."
-    echo "   This merge cannot remove them: it only ever adds. Delete them BY HAND from permissions.ask in:"
+    echo "   This merge removes no rule but the three retired commit ask rules, so it leaves these. Delete them BY HAND from permissions.ask in:"
     echo "     $SETTINGS"
   fi
 }

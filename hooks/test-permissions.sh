@@ -311,6 +311,41 @@ else
   FAIL=$((FAIL + 1)); echo "  ❌ second run changed the directories"
 fi
 
+echo "removes the three retired commit ask rules and keeps every other entry in its place:"
+S="$SANDBOX/retired-commit.json"
+jq -n '{permissions: {
+  ask:   ["Bash(user-one)", "Bash(git commit *)", "Bash(git commit:*)", "Bash(git * commit *)",
+          "Bash(npm publish:*)", "Bash(git * commit)", "Bash(git commit -m *)", "Bash(user-two)"],
+  deny:  ["Bash(git commit *)", "Bash(user-deny)"],
+  allow: ["Bash(git * commit)", "Bash(user-allow)"]}}' > "$S"
+BEFORE="$(cat "$S")"
+OUT=$(run "$S" --dry-run)
+assert_contains "a dry run previews the plain rule's removal" "$OUT" "would remove ask: Bash(git commit *)"
+assert_contains "a dry run previews the global-option rule's removal" "$OUT" "would remove ask: Bash(git * commit *)"
+assert_contains "a dry run previews the bare twin's removal" "$OUT" "would remove ask: Bash(git * commit)"
+if [ "$BEFORE" = "$(cat "$S")" ]; then
+  PASS=$((PASS + 1)); echo "  ✅ the dry run left the file unchanged"
+else
+  FAIL=$((FAIL + 1)); echo "  ❌ the dry run modified the file"
+fi
+OUT=$(run "$S")
+assert_contains "the run reports the removal" "$OUT" "removed ask: Bash(git * commit *)"
+assert_jq "only the three retired rules leave ask, the rest keep their order" "$S" \
+  '.permissions.ask | join(",")' \
+  "Bash(user-one),Bash(git commit:*),Bash(npm publish:*),Bash(git commit -m *),Bash(user-two),Bash(gh pr merge:*)"
+assert_jq "a user's deny entry for the same text stays, in its place" "$S" \
+  '.permissions.deny | join(",")' "Bash(git commit *),Bash(user-deny),Bash(sudo:*),Bash(dd:*)"
+assert_jq "a user's allow entry for the same text stays, in its place" "$S" \
+  '.permissions.allow | join(",")' "Bash(git * commit),Bash(user-allow),mcp__plugin_test_memory__*"
+FIRST="$(cat "$S")"
+OUT=$(run "$S")
+assert_contains "a second run has nothing to remove" "$OUT" "all shipped rails already present"
+if [ "$FIRST" = "$(cat "$S")" ]; then
+  PASS=$((PASS + 1)); echo "  ✅ the second run left the file alone"
+else
+  FAIL=$((FAIL + 1)); echo "  ❌ the second run changed the file"
+fi
+
 echo "refuses to touch a malformed settings.json:"
 S="$SANDBOX/broken.json"
 printf '{ this is not json' > "$S"
@@ -323,6 +358,50 @@ if [ "$BEFORE" = "$(cat "$S")" ]; then
 else
   FAIL=$((FAIL + 1)); echo "  ❌ malformed file was modified"
 fi
+
+echo "refuses to write when permissions.ask is an object, a retired rule in it included:"
+S="$SANDBOX/ask-object.json"
+jq -n '{permissions: {ask: {a: "Bash(git commit *)", b: "Bash(user-one)"}}}' > "$S"
+BEFORE="$(cat "$S")"
+OUT=$(run "$S"); STATUS=$?
+if [ "$STATUS" -ne 0 ]; then
+  PASS=$((PASS + 1)); echo "  ✅ exits non-zero"
+else
+  FAIL=$((FAIL + 1)); echo "  ❌ exited 0 on an object ask list"
+fi
+assert_contains "jq names the object ask in its type error" "$OUT" "and object ("
+assert_contains "the error is jq's subtraction type error" "$OUT" "cannot be subtracted"
+if [ "$BEFORE" = "$(cat "$S")" ]; then
+  PASS=$((PASS + 1)); echo "  ✅ the file is left untouched"
+else
+  FAIL=$((FAIL + 1)); echo "  ❌ the file was rewritten: $(cat "$S")"
+fi
+
+echo "refuses to write when permissions.ask is a string that names a retired rule:"
+S="$SANDBOX/ask-string.json"
+jq -n '{permissions: {ask: "Bash(git commit *)"}}' > "$S"
+BEFORE="$(cat "$S")"
+OUT=$(run "$S"); STATUS=$?
+if [ "$STATUS" -ne 0 ]; then
+  PASS=$((PASS + 1)); echo "  ✅ exits non-zero"
+else
+  FAIL=$((FAIL + 1)); echo "  ❌ exited 0 on a string ask"
+fi
+assert_contains "jq names the string ask in its type error" "$OUT" "and string ("
+assert_contains "the error is jq's subtraction type error" "$OUT" "cannot be subtracted"
+if [ "$BEFORE" = "$(cat "$S")" ]; then
+  PASS=$((PASS + 1)); echo "  ✅ the file is left untouched"
+else
+  FAIL=$((FAIL + 1)); echo "  ❌ the file was rewritten: $(cat "$S")"
+fi
+
+echo "removes every copy of a retired rule listed twice, and the user entry leads the ask list:"
+S="$SANDBOX/retired-twice.json"
+jq -n '{permissions: {ask: ["Bash(git commit *)", "Bash(user-one)", "Bash(git commit *)"]}}' > "$S"
+run "$S" >/dev/null
+assert_jq "the user entry leads the merged ask list" "$S" '.permissions.ask[0]' "Bash(user-one)"
+assert_jq "no commit rule is left in ask" "$S" \
+  '[.permissions.ask[] | select(test("commit"))] | length' "0"
 
 echo "--list prints every shipped rule with its rationale:"
 OUT=$(run "$SANDBOX/unused.json" --list)
@@ -566,13 +645,21 @@ done < <(jq -r '(.allow // [])[] | .rule
   | ltrimstr("Bash(bash \"$HOME/.claude-workbench/bin/")
   | rtrimstr("\":*)")' "$SHIPPED_RAILS")
 
-echo "ask list carries dev-team's ten commit, push and merge rules, spelled as its setup spelled them, and the branch merge rule:"
-for RULE in "Bash(git commit *)" "Bash(git push *)" "Bash(git * commit *)" "Bash(git * push *)" "Bash(git * commit)" \
-            "Bash(git * push)" "Bash(gh pr merge:*)" "Bash(gh * pr merge *)" "Bash(gh * pr merge)" "Bash(gh api *pulls/*/merge*)" "Bash(gh api *repos/*/merges*)"; do
+echo "ask list carries dev-team's seven push and merge rules, spelled as its setup spelled them, and the branch merge rule:"
+for RULE in "Bash(git push *)" "Bash(git * push *)" "Bash(git * push)" "Bash(gh pr merge:*)" "Bash(gh * pr merge *)" \
+            "Bash(gh * pr merge)" "Bash(gh api *pulls/*/merge*)" "Bash(gh api *repos/*/merges*)"; do
   assert_jq "$RULE asks" "$SHIPPED_RAILS" "[.ask[] | select(.rule == \"$RULE\")] | length" "1"
 done
-assert_jq "exactly eleven ask rules name a commit, a push or a merge" "$SHIPPED_RAILS" \
-  '[.ask[] | select(.rule | test("commit|push|pr merge|pulls/|/merges"))] | length' "11"
+assert_jq "exactly eight ask rules name a push or a merge" "$SHIPPED_RAILS" \
+  '[.ask[] | select(.rule | test("push|pr merge|pulls/|/merges"))] | length' "8"
+
+echo "no rule ships for a git commit, so a chained commit line raises no ask prompt:"
+for RULE in "Bash(git commit *)" "Bash(git * commit *)" "Bash(git * commit)"; do
+  assert_jq "$RULE ships in no list" "$SHIPPED_RAILS" \
+    "[(.deny, .ask, .allow) // [] | .[] | select(.rule == \"$RULE\")] | length" "0"
+done
+assert_jq "no Bash rule names a git commit at all" "$SHIPPED_RAILS" \
+  '[(.deny, .ask, .allow) // [] | .[] | select(.rule | test("^Bash\\(git .*commit"))] | length' "0"
 
 echo "ask list carries the default-branch API write rules a prefix can match:"
 for RULE in "Bash(gh api -X PUT *contents/*)" "Bash(gh api --method PUT *contents/*)" "Bash(gh api -X DELETE *contents/*)" \
@@ -590,12 +677,33 @@ else
   FAIL=$((FAIL + 1)); echo "  ❌ an ask rule starts with Bash(gh pr create — nothing answers that prompt in claude -p"
 fi
 
-echo "the installer merges the eleven rules into a settings file that has none:"
+echo "the installer merges the eight rules into a settings file that has none:"
 COMMIT_SETTINGS="$SANDBOX/commit-rules.json"
 echo '{}' > "$COMMIT_SETTINGS"
 WORKBENCH_SETTINGS_FILE="$COMMIT_SETTINGS" WORKBENCH_RAILS_FILE="$SHIPPED_RAILS" bash "$SCRIPT" >/dev/null 2>&1
-assert_jq "every commit, push and merge rule lands in permissions.ask" "$COMMIT_SETTINGS" \
-  '[.permissions.ask[] | select(test("commit|push|pr merge|pulls/|/merges"))] | length' "11"
+assert_jq "every push and merge rule lands in permissions.ask" "$COMMIT_SETTINGS" \
+  '[.permissions.ask[] | select(test("push|pr merge|pulls/|/merges"))] | length' "8"
+assert_jq "no commit rule lands in permissions.ask" "$COMMIT_SETTINGS" \
+  '[.permissions.ask[] | select(test("commit"))] | length' "0"
+
+echo "the installer takes the retired commit rules out of an installed copy and keeps the push and merge rules:"
+COMMIT_SETTINGS="$SANDBOX/commit-rules-installed.json"
+jq -n '{permissions: {ask: ["Bash(git commit *)", "Bash(git push *)", "Bash(git * commit *)",
+  "Bash(git * push *)", "Bash(git * commit)", "Bash(git * push)", "Bash(gh pr merge:*)"]}}' > "$COMMIT_SETTINGS"
+WORKBENCH_SETTINGS_FILE="$COMMIT_SETTINGS" WORKBENCH_RAILS_FILE="$SHIPPED_RAILS" bash "$SCRIPT" >/dev/null 2>&1
+assert_jq "no commit rule is left in permissions.ask" "$COMMIT_SETTINGS" \
+  '[.permissions.ask[] | select(test("commit"))] | length' "0"
+assert_jq "the installed push and merge rules keep their order at the front" "$COMMIT_SETTINGS" \
+  '.permissions.ask[0:4] | join(",")' "Bash(git push *),Bash(git * push *),Bash(git * push),Bash(gh pr merge:*)"
+assert_jq "every shipped push and merge rule is still there" "$COMMIT_SETTINGS" \
+  '[.permissions.ask[] | select(test("push|pr merge|pulls/|/merges"))] | length' "8"
+
+echo "an ask list of only the three retired commit rules ends as exactly the shipped ask list:"
+COMMIT_SETTINGS="$SANDBOX/commit-rules-only.json"
+jq -n '{permissions: {ask: ["Bash(git commit *)", "Bash(git * commit *)", "Bash(git * commit)"]}}' > "$COMMIT_SETTINGS"
+WORKBENCH_SETTINGS_FILE="$COMMIT_SETTINGS" WORKBENCH_RAILS_FILE="$SHIPPED_RAILS" bash "$SCRIPT" >/dev/null 2>&1
+assert_jq "permissions.ask equals the shipped ask rules, in their order" "$COMMIT_SETTINGS" \
+  '.permissions.ask | join("\n")' "$(jq -r '.ask | map(.rule) | join("\n")' "$SHIPPED_RAILS")"
 
 # The database rails, carried over from the retired bash database guard's
 # suite. The hooks module is the enforcement, and a prefix rule cannot see

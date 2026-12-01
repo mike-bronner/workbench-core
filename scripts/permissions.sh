@@ -9,9 +9,7 @@
 # not. These rails are the durable half of that pair.
 #
 # The shipped rules live in assets/permissions/rails.json so the list is data,
-# not prose an agent retypes. The merge is ADDITIVE: an entry is added when
-# absent and left alone when present, and existing entries are never removed or
-# reordered.
+# not prose an agent retypes.
 #
 # This script used to say `permissions.allow` was never touched. It now merges a
 # shipped `allow` list too, so the accurate promise is the narrower one: entries
@@ -44,10 +42,9 @@
 # account running this script, never hardcoded. One is the harness's session
 # tree, `claude-<uid>` under the physical /tmp, which holds every session's
 # scratchpad. The other is ~/Developer/scratchpad. A bare /tmp or /private/tmp
-# entry is REMOVED, which is the one place this script takes something out: that
-# entry advertised all of /tmp as a working directory, and agents made scratch
-# there by hand as a result. Every other directory the user listed is kept, in
-# its place.
+# entry is REMOVED: that entry advertised all of /tmp as a working directory,
+# and agents made scratch there by hand as a result. Every other directory the
+# user listed is kept, in its place.
 #
 # Usage:
 #   permissions.sh [--dry-run] [--mode <mode>]
@@ -75,6 +72,8 @@ RAILS_FILE="${WORKBENCH_RAILS_FILE:-$PLUGIN_ROOT/assets/permissions/rails.json}"
 TMP_PHYSICAL="$(cd /tmp 2>/dev/null && pwd -P || echo /tmp)"
 SESSION_TREE="$TMP_PHYSICAL/claude-$(id -u)"
 SCRATCHPAD="$HOME/Developer/scratchpad"
+
+RETIRED_ASK='["Bash(git commit *)", "Bash(git * commit *)", "Bash(git * commit)"]'
 
 VALID_MODES="default acceptEdits plan auto dontAsk bypassPermissions"
 
@@ -155,7 +154,7 @@ fi
 
 # Which rules are genuinely new? Reported before the write so a dry run is useful.
 ADDED="$(mktemp)"
-jq -r --slurpfile rails "$RAILS_FILE" \
+jq -r --slurpfile rails "$RAILS_FILE" --argjson retired "$RETIRED_ASK" \
   --arg session "$SESSION_TREE" --arg scratch "$SCRATCHPAD" '
   ($rails[0].deny  // [] | map(.rule)) as $deny
   | ($rails[0].ask   // [] | map(.rule)) as $ask
@@ -169,7 +168,8 @@ jq -r --slurpfile rails "$RAILS_FILE" \
       | map("additionalDirectories\t" + .)),
     ((.permissions.additionalDirectories // [])
       | map(select(IN("/tmp", "/tmp/", "/private/tmp", "/private/tmp/")))
-      | map("remove additionalDirectories\t" + .))
+      | map("remove additionalDirectories\t" + .)),
+    ((.permissions.ask // []) | map(select(IN($retired[])) | "remove ask\t" + .))
   | .[]
 ' "$CURRENT" > "$ADDED"
 
@@ -214,8 +214,8 @@ if [ "$DRY_RUN" -eq 1 ]; then
   exit 0
 fi
 
-# Additive merge. `$new - $cur` keeps only entries not already present, so
-# existing rules keep their position and nothing is ever dropped.
+# `$new - $cur` keeps only entries not already present, so existing rules keep
+# their position.
 #
 # `permissions.allow` is merged the same way, and that is the ONLY thing this
 # script does to it. A user's own allow entries keep their index, their order,
@@ -233,7 +233,7 @@ fi
 # additionalDirectories drops a bare /tmp entry first, then appends whichever
 # scratchpad tree is missing, so a second run changes nothing.
 MERGED="$(mktemp)"
-jq --slurpfile rails "$RAILS_FILE" --arg mode "$MODE" \
+jq --slurpfile rails "$RAILS_FILE" --arg mode "$MODE" --argjson retired "$RETIRED_ASK" \
   --arg session "$SESSION_TREE" --arg scratch "$SCRATCHPAD" '
   ($rails[0].deny  // [] | map(.rule)) as $deny
   | ($rails[0].ask   // [] | map(.rule)) as $ask
@@ -241,7 +241,7 @@ jq --slurpfile rails "$RAILS_FILE" --arg mode "$MODE" \
   | ($rails[0].autoMode.allow // [] | map(.rule)) as $auto
   | .permissions = (.permissions // {})
   | .permissions.deny = ((.permissions.deny // []) as $cur | $cur + ($deny - $cur))
-  | .permissions.ask  = ((.permissions.ask  // []) as $cur | $cur + ($ask  - $cur))
+  | .permissions.ask  = (((.permissions.ask // []) - $retired) as $cur | $cur + ($ask - $cur))
   | if ($allow | length) == 0 then . else
       .permissions.allow =
         ((.permissions.allow // []) as $cur | $cur + ($allow - $cur))

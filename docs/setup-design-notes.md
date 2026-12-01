@@ -96,8 +96,9 @@ prompt. With the five gone there is nothing underneath, so an unreadable command
 waved through would be a command nothing checked.
 
 Keeping the five in `rails.json` would not have been a safety net. The merge
-only ever adds, so an entry left there is restored into a user's `settings.json`
-the next time anybody runs setup, silently undoing the removal. For anyone who
+removes no rule but the three retired commit ask rules, so an entry left there
+is restored into a user's `settings.json` the next time anybody runs setup,
+silently undoing the removal. For anyone who
 ran setup before they were dropped, the reverse holds: they still have all five,
 where they keep prompting and keep overriding the guard's permit. Step 2c.3
 detects those leftovers.
@@ -107,13 +108,19 @@ detects those leftovers.
 An `ask` rule always forces a prompt, and a `claude -p` run has nobody to prompt,
 so the call is denied unless a `PermissionRequest` hook answers it.
 `workbench-dev-team` dispatches Watson unattended via `nohup claude -p --agent`,
-and Watson commits, pushes branches, and opens PRs. Its own setup installs the
-ask rules for `git commit` and `git push`, and its `pipeline-scope.sh` hook
-answers those prompts for the pipeline, for `git`, `rm`, and `rmdir` only. So
-the ask list here carries **no rule** for `git commit`, `git push`, or
-`gh pr create`. A commit or push rule would duplicate the rules dev-team owns,
-and a `gh pr create` rule would raise a prompt nothing answers.
-`hooks/test-permissions.sh` asserts their absence.
+and Watson commits, pushes branches, and opens PRs. The ask list here carries
+eight push and merge rules: `Bash(git push *)`, `Bash(git * push *)`,
+`Bash(git * push)`, `Bash(gh pr merge:*)`, `Bash(gh * pr merge *)`,
+`Bash(gh * pr merge)`, `Bash(gh api *pulls/*/merge*)` and
+`Bash(gh api *repos/*/merges*)`. In Mike's session, workbench-core's
+`PermissionRequest` hook answers their prompt for every ordinary push and for
+each other push or merge line he approved. In the pipeline, dev-team's
+`pipeline-scope.sh` hook answers it, for `git`, `rm`, and `rmdir` only. The list
+carries **no rule** for `git commit`, because a plain commit runs with no
+question in every lane, and the merge removes the three commit ask rules it once
+shipped. It carries no rule for `gh pr create` either, because that rule would
+raise a prompt nothing answers. `hooks/test-permissions.sh` asserts the eight
+rules and the absence of a commit rule and a `gh pr create` rule.
 
 ### Why an `autoMode.allow` entry ships
 

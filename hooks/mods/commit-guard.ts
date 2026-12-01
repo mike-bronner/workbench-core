@@ -450,8 +450,8 @@ export const SUBAGENT_REFUSAL = refusal(
 )
 
 export const PLAIN_REFUSAL = refusal(
-  'run the commit, push, or merge as a plain line, so you are asked.',
-  'The permission rules that prompt Mike match a plain git or gh line, and they miss one behind a wrapper such as env or sudo, a leading NAME=value, bash -c, eval, a substitution, a path, an escape, or an alias, and one inside a program or a line the guard cannot read. Run it as git commit …, git push …, or gh pr merge …, with git -C <dir> for a directory and git -c <key>=<value> for configuration. Drop a variable prefix such as HUSKY=0. If the line only quotes these words in the code of a program such as node -e, the guard cannot tell that from a call either. Read or count that text with grep or the Read tool.',
+  'run the commit, push, or merge as a plain line, so the gates can read it.',
+  'The gates and the permission rules read a plain git or gh line, and they miss one behind a wrapper such as env or sudo, a leading NAME=value, bash -c, eval, a substitution, a path, an escape, or an alias, and one inside a program or a line the guard cannot read. Run it as git commit …, git push …, or gh pr merge …, with git -C <dir> for a directory and git -c <key>=<value> for configuration. Drop a variable prefix such as HUSKY=0. If the line only quotes these words in the code of a program such as node -e, the guard cannot tell that from a call either. Read or count that text with grep or the Read tool.',
 )
 
 export const BUILT_REFUSAL = refusal(

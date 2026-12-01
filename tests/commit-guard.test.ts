@@ -240,6 +240,13 @@ describe('the commit guard: each refusal names its rule', () => {
     })
   }
 
+  test('a hidden commit in the main session is refused with no promise that a plain line asks Mike', () => {
+    const deny = verdictOf('env git commit --no-verify -m x', CALLERS.main)?.deny
+    expect(deny).toBe(PLAIN_REFUSAL.deny)
+    expect(deny).not.toContain('so you are asked')
+    expect(deny).not.toContain('prompt Mike')
+  })
+
   test('a plain sub-agent line passes the sub-agent rule, and a force push or a merge is still refused', () => {
     const plain = { ...CALLERS['sub-agent'], isPlainFree: true }
     expect(verdictOf('git commit -m "fix: 🐛 Fix x."', plain)).toBeUndefined()

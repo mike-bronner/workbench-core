@@ -2030,3 +2030,84 @@ describe('a # comment inside a $( ) or a backtick leaves the line with the subst
     for (const [line, unknowns] of lines) expect([line, parseShell(line).unknowns]).toEqual([line, unknowns])
   })
 })
+
+const BOARD_APPS_BLOCK = [
+  '# >>> board-apps >>>',
+  'BA_OWNER="${BOARD_OWNER:-}"',
+  'BA_MANIFEST="${PLUGIN_MANIFEST:-}"',
+  'case "$BA_OWNER" in',
+  '  \'\'|-*|*-|*[!A-Za-z0-9-]*) BA_LOGIN=no ;;',
+  '  *) BA_LOGIN=yes ;;',
+  'esac',
+  'if test "$BA_LOGIN" != yes || test "${#BA_OWNER}" -gt 39; then',
+  '  echo "❌ \'$BA_OWNER\' is not a GitHub login. No App was checked."',
+  '  exit 1',
+  'fi',
+  'BA_PKG=$(jq -r \'.mcpServers["workbench-board"].args[-1] // "" | ((capture("^\\\\$\\\\{WORKBENCH_BOARD_PACKAGE:-(?<p>.+)\\\\}$") | .p) // .)\' "$BA_MANIFEST" 2>/dev/null)',
+  'BA_PKG="${WORKBENCH_BOARD_PACKAGE:-$BA_PKG}"',
+  'BA_REF="${BA_PKG#"github:mike-bronner/workbench-board#"}"',
+  'case "$BA_PKG" in',
+  '  "github:mike-bronner/workbench-board#"*) BA_PINNED=yes ;;',
+  '  *) BA_PINNED=no ;;',
+  'esac',
+  'case "$BA_REF" in',
+  '  \'\'|*[!A-Za-z0-9._-]*) BA_PINNED=no ;;',
+  'esac',
+  'if test "$BA_PINNED" != yes; then',
+  '  echo "❌ The plugin does not start workbench-board from a pinned GitHub ref. No App was checked. Update or re-install the plugin."',
+  '  exit 1',
+  'fi',
+  'if ! command -v security >/dev/null 2>&1; then',
+  '  echo "❌ security is missing, so the App keys could not be checked."',
+  '  exit 1',
+  'fi',
+  'for BA_APP in build review; do',
+  '  security find-generic-password -s workbench-board -a "$BA_APP-app" >/dev/null 2>&1',
+  '  BA_RC=$?',
+  '  if test "$BA_RC" -eq 0; then',
+  '    echo "BOARD_APP $BA_APP present"',
+  '  elif test "$BA_RC" -eq 44; then',
+  '    echo "BOARD_APP $BA_APP missing: npx -y $BA_PKG init $BA_APP --org $BA_OWNER"',
+  '  else',
+  '    echo "❌ The Keychain could not be read for the $BA_APP App\'s key. Unlock it, then re-run setup."',
+  '    exit 1',
+  '  fi',
+  'done',
+  '# <<< board-apps <<<',
+].join('\n')
+
+describe('a : in ${…} is a substring offset only right after the parameter name', () => {
+  const OUTSIDE = 'X=$(cat f); P=$X; echo '
+  const OFFSETS = ['"${P:1}"', '"${P:1:2}"', '"${P: -1}"', '"${P:(-1)}"', '"${P:$n}"', '"${a[0]:1}"', '"${@:2}"', '"${!P:1}"', '"${!a[0]:1}"', '"${P:-${Q:1}}"', '"${P#${Q:1}}"']
+  const PATTERNS = ['"${P#"a:b"}"', '"${P##*:}"', '"${P%:*}"', '"${P%%:*}"', '"${P/:/x}"', '"${P//a:b/c}"']
+  const DEFAULTS = ['"${P:-a:b}"', '"${P:=a:b}"', '"${P:+a:b}"', '"${P:?a:b}"', '"${P-a:b}"']
+
+  test('a : in a #, ##, %, %%, / or // pattern or replacement is no arithmetic', () => {
+    for (const word of PATTERNS) expect([word, parseShell(OUTSIDE + word).unknowns]).toEqual([word, []])
+  })
+
+  test('a : in the value of a :-, :=, :+, :? or - default is no arithmetic', () => {
+    for (const word of DEFAULTS) expect([word, parseShell(OUTSIDE + word).unknowns]).toEqual([word, []])
+  })
+
+  test('a substring offset on a line that takes in outside data is still refused', () => {
+    for (const word of OFFSETS) expect([word, parseShell(OUTSIDE + word).unknowns]).toEqual([word, ['expansion']])
+  })
+
+  test('a length ${#P} has no offset, and an indirect ${!P} stays refused by its own rule', () => {
+    expect(parseShell(OUTSIDE + '"${#P}"').unknowns).toEqual([])
+    expect(parseShell(OUTSIDE + '"${!P}"').unknowns).toEqual(['expansion'])
+  })
+
+  test('control: a substring offset with no outside data passes, so the refusal comes from the outside data', () => {
+    for (const word of OFFSETS) expect([word, parseShell('P=a; echo ' + word).unknowns]).toEqual([word, []])
+  })
+
+  test("the board-apps block of workbench-dev-team's /setup passes", () => {
+    expect(parseShell(BOARD_APPS_BLOCK).unknowns).toEqual([])
+  })
+
+  test('control: the board-apps block takes in outside data, so an offset added to it is refused', () => {
+    expect(parseShell(BOARD_APPS_BLOCK + '\necho "${BA_PKG:1}"').unknowns).toEqual(['expansion'])
+  })
+})

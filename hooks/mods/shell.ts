@@ -1456,6 +1456,8 @@ function takesInput(statement: ShellStatement): boolean {
   return statement.name === 'printf' && statement.args.some(arg => /^-\w*v/.test(arg))
 }
 
+const SUBSTRING_OFFSET = /\$\{(?:!?(?:\w+|[@*#?$!-])(?:\[[^\]]*\])?:(?![-=+?])|(?![\w@*#?$!-])[^}]*:(?![-=+?]))/
+
 // Whether a statement has an arithmetic context, beside the $(( )), $[ ] and
 // (( )) the lexer notes: let, declare -i or typeset -i, a ${s:X} offset, a
 // numeric operator inside [[ ]], or a [ ] subscript where bash evaluates
@@ -1483,7 +1485,7 @@ function arithmeticIn(raw: Raw, statement: ShellStatement): boolean {
   // getopts stores into a name.
   if (statement.name === 'getopts' && statement.args.some((arg, i) => isExpanded(statement.nameAt + 1 + i) || hasSubscript(arg))) return true
   if (['declare', 'typeset', 'local', 'export', 'readonly'].includes(statement.name) && statement.args.some(arg => /^-\w*i/.test(arg))) return true
-  if (statement.words.some((word, i) => isExpanded(i) && (hasSubscript(word) || /\$\{[^}]*:(?![-=+?])/.test(word)))) return true
+  if (statement.words.some((word, i) => isExpanded(i) && (hasSubscript(word) || SUBSTRING_OFFSET.test(word)))) return true
   // An assignment name, before the command or standing as one: `a[X]=v`
   // does not match ASSIGNMENT, so it reads as a command name. A compound
   // assignment's `a=([X]=1)` index is evaluated too.

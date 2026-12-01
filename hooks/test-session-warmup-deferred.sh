@@ -455,6 +455,15 @@ touch -t 202001010000 "$METER/new.json"
 run resume --defer >/dev/null
 [ -e "$METER/new.json" ] && ok "only startup sweeps" || no "only startup sweeps"
 
+echo "startup deletes legacy summary-writer logs at the cache's top level only:"
+reset
+mkdir -p "$SANDBOX/cache/vault"
+printf 'legacy\n' > "$SANDBOX/cache/summary-writer-legacy.log"
+printf 'nested\n' > "$SANDBOX/cache/vault/summary-writer-nested.log"
+run startup --defer >/dev/null
+[ ! -e "$SANDBOX/cache/summary-writer-legacy.log" ] && ok "a top-level legacy log goes" || no "a top-level legacy log goes"
+[ -f "$SANDBOX/cache/vault/summary-writer-nested.log" ] && ok "a same-named file in a subfolder stays" || no "a same-named file in a subfolder stays"
+
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

@@ -509,7 +509,7 @@ if [ "$SOURCE" = "startup" ]; then
     -mtime +7 -delete 2>/dev/null
 
   # Legacy summary-writer logs — no longer generated, clean up any remaining.
-  find "$CACHE_PATH" -name "summary-writer-*.log" -delete 2>/dev/null
+  find "$CACHE_PATH" -maxdepth 1 -type f -name "summary-writer-*.log" -delete 2>/dev/null
 
   # hooks/register.ts's cache meter keeps one record file per session. A week
   # covers the before-and-after a change is measured on.

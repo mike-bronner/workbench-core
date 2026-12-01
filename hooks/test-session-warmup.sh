@@ -576,6 +576,23 @@ else
   FAIL=$((FAIL + 1)); echo "  ❌ markerless old log survived"
 fi
 
+echo "retention sweep — legacy summary-writer logs, top level only:"
+mkdir -p "$SANDBOX/cache/vault"
+printf 'legacy\n' > "$SANDBOX/cache/summary-writer-legacy.log"
+printf 'nested\n' > "$SANDBOX/cache/vault/summary-writer-nested.log"
+run_warmup startup >/dev/null
+if [ ! -e "$SANDBOX/cache/summary-writer-legacy.log" ]; then
+  PASS=$((PASS + 1)); echo "  ✅ a top-level legacy log is deleted"
+else
+  FAIL=$((FAIL + 1)); echo "  ❌ a top-level legacy log survived"
+fi
+if [ -f "$SANDBOX/cache/vault/summary-writer-nested.log" ]; then
+  PASS=$((PASS + 1)); echo "  ✅ a same-named file in a subfolder stays"
+else
+  FAIL=$((FAIL + 1)); echo "  ❌ a same-named file in a subfolder was deleted"
+fi
+rm -f "$SANDBOX/cache/vault/summary-writer-nested.log"
+
 echo "retention sweep — fallback markers, transcript records and reprompt records:"
 days_ago() { date -v-"$1"d +%Y%m%d%H%M 2>/dev/null || date -d "$1 days ago" +%Y%m%d%H%M; }
 MOD_RAN="$SANDBOX/home/.claude-workbench/mod-ran"

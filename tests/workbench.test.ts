@@ -251,6 +251,15 @@ describe('AC3: briefCheck gives the bash gate\'s verdict on every case of its su
     expect(checkBrief('Item ID: 3').shape).toBe('item-id')
     expect(checkBrief('Item ID: 3\nmore').shape).toBe('brief')
   })
+
+  test('a workbench-board key is an Item ID, and only in its exact form', () => {
+    for (const prompt of ['Item ID: acme/api#42', '  Item ID:\tMy_Org.x/re-po.v2#1 \n', 'Item ID: o/r#10']) {
+      expect(checkBrief(prompt)).toEqual({ isComplete: true, missing: [], shape: 'item-id' })
+    }
+    for (const prompt of ['Item ID: o/r#0', 'Item ID: o/r', 'Item ID: o/r/x#5', 'Item ID: o/r#05', 'Item ID: o/r#', 'Item ID: /r#5', 'Item ID: o/#5', 'Item ID: o r/x#5', 'Item ID: o/r#5 and more', 'Item ID: acme/api#42\nmore']) {
+      expect(checkBrief(prompt)).toMatchObject({ isComplete: false, shape: 'brief' })
+    }
+  })
 })
 
 describe('briefCheck counts the criteria and reads the unit', () => {

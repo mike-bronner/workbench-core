@@ -175,7 +175,7 @@ describe('what the guard leaves alone', () => {
 
   test('the machine-built shapes carry no Workdir and pass', async ($, on) => {
     const b = await session($, on)
-    for (const prompt of ['Item ID: 12', 'Repo sweep: owner/repo']) {
+    for (const prompt of ['Item ID: 12', 'Item ID: acme/api#42', 'Repo sweep: owner/repo']) {
       expect((await dispatch($, b, agent(prompt, 'workbench-dev-team:watson'))).isReached).toBe(true)
     }
   })

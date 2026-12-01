@@ -88,8 +88,17 @@ describe('what passes', () => {
 
   test('a blank prompt and the two machine-built shapes pass', async ($, on) => {
     const b = await session($, on)
-    for (const prompt of ['', ' \t\n ', 'Item ID: 12', 'Repo sweep: owner/repo']) {
+    for (const prompt of ['', ' \t\n ', 'Item ID: 12', 'Item ID: acme/api#42', 'Repo sweep: owner/repo']) {
       expect(await dispatch($, b, agent(prompt))).toEqual({ deny: undefined, isReached: true, hints: [] })
+    }
+  })
+
+  test('a malformed workbench-board key is an incomplete brief, and is refused', async ($, on) => {
+    const b = await session($, on)
+    for (const prompt of ['Item ID: o/r#0', 'Item ID: o/r', 'Item ID: o/r/x#5', 'Item ID: o/r#05']) {
+      const { deny, isReached } = await dispatch($, b, agent(prompt))
+      expect(isReached).toBe(false)
+      expect(deny).toContain('Missing: Workdir:, Goal:, Context:, Constraints:, Acceptance:, Done when:.')
     }
   })
 

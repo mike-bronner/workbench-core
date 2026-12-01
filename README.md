@@ -447,8 +447,10 @@ The wrong ones were not tunable away. They were prose tasks naming source files 
 
 | Shape | Built by |
 |---|---|
-| `Item ID: <n>` | workbench-dev-team `bin/dispatch-agent.sh` |
+| `Item ID: <n>` or `Item ID: <owner>/<repo>#<n>` | workbench-dev-team `bin/dispatch-agent.sh` |
 | `Repo sweep: <owner/repo>` | workbench-dev-team `bin/dispatch-agent.sh` |
+
+`Item ID:` takes a numeric id, or a workbench-board key: an owner and a repo of letters, digits, `_`, `.` and `-`, then `#` and a positive number with no leading zero.
 
 Both are anchored at each end and must be the entire prompt. Matching them as a prefix would let any brief walk past the gate by opening with `Item ID: 12` and continuing in free prose.
 

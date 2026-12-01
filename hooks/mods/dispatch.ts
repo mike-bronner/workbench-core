@@ -17,8 +17,6 @@
 // and /orchestrator off stand the gate down. The gate reads the mode from
 // $.state and $.store through orchestratorOn in hooks/register.ts, so a
 // legacy file that cannot be named never stands it down.
-// A blank prompt, and the two machine-built shapes `Item ID: <n>` and
-// `Repo sweep: <owner/repo>`, pass: briefCheck names them by their shape.
 //
 // IT FAILS CLOSED. The bash gate failed open on every error. This port fails
 // closed like every guard in hooks/mods/guards.ts: the slot check and the hint

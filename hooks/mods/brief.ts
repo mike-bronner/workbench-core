@@ -38,7 +38,7 @@ const SLOTS: readonly (WorkbenchBriefSlot & { pattern: RegExp })[] = [
 export const BRIEF_SLOTS: readonly WorkbenchBriefSlot[] = SLOTS.map(({ header, description }) => ({ header, description }))
 
 const NONBLANK = new RegExp(`[^${WS}]`)
-const ITEM_ID = new RegExp(`^[${WS}]*Item ID:[${WS}]*[0-9]+[${WS}]*$`)
+const ITEM_ID = new RegExp(`^[${WS}]*Item ID:[${WS}]*(?:[0-9]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*)[${WS}]*$`)
 const REPO_SWEEP = new RegExp(`^[${WS}]*Repo sweep:[${WS}]*[^${WS}/]+/[^${WS}/]+[${WS}]*$`)
 const UNIT = new RegExp(`^[#*_\`${WS}]*Unit[*_\`${WS}]*:[*_\`]*`, 'i')
 const LIST_ITEM = new RegExp(`^([${WS}]*)(?:[-*+]|[0-9]+[.)])[${WS}]+[^${WS}]`)

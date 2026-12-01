@@ -26,10 +26,6 @@ export type WorkbenchBriefSlot = {
   description: string
 }
 
-// What kind of prompt briefCheck read. `brief` is every prompt that is not one
-// of the others. `item-id` and `repo-sweep` are the two machine-built dispatch
-// shapes (`Item ID: <n>`, `Repo sweep: <owner/repo>`) the gate lets through
-// with no brief. `blank` is a prompt with nothing but ASCII whitespace in it.
 export type WorkbenchBriefShape = 'brief' | 'item-id' | 'repo-sweep' | 'blank'
 
 // The dispatch gate's verdict on one prompt. isComplete is true when the gate

@@ -202,8 +202,6 @@ import { dryRunArgvOf, followedTagsOf } from './mods/follow-tags'
 import { subjectVerdict } from './mods/commit-subject'
 import { isAttendedPrompt, isAttendedSession, isDesktopSession, isScheduledFire, laneOf } from './mods/lane'
 import { bareSetRefusal, repairedNotice, runsGit } from './mods/false-bare'
-import type { Script } from './mods/full-suite'
-import { installPathsOf, isFinalRunDispatch, suiteRefusal } from './mods/full-suite'
 import { bufferWarningOf } from './mods/monitor'
 import { parseShell } from './mods/shell'
 import { callerKeyOf, freshnessOf, isFinalDescription, isMcpTool, isOutwardTool, isRepeated, isSubmitLine, readSourceOf, readsAfter, refusalTextOf, refusalsAfter, repeatReminderOf, sourcesRefusalOf } from './mods/outward'
@@ -362,7 +360,6 @@ const remoteUrls = atom({ plugin: 'workbench-core', key: 'remoteUrls' } as const
 const pendingReleases = atom({ plugin: 'workbench-core', key: 'pendingReleases' } as const, [])
 const turnScheduled = atom({ plugin: 'workbench-core', key: 'turnScheduled' } as const, false)
 const turnForwards = atom({ plugin: 'workbench-core', key: 'turnForwards' } as const, false)
-const suiteRunners = atom({ plugin: 'workbench-core', key: 'suiteRunners' } as const, [])
 const statusLine = atom({ plugin: 'workbench-core', key: 'statusLine' } as const, null)
 const learnings = atom({ plugin: 'workbench-core', key: 'learnings' } as const, {})
 const replyRows = atom({ plugin: 'workbench-core', key: 'replyRows' } as const, null)
@@ -728,32 +725,6 @@ async function commitGuardOf($: EngineInterface, command: unknown, agentId: stri
 async function isSubAgentCaller($: EngineInterface, agentId: string | undefined): Promise<boolean> {
   const lane = await $.workbench.callerLane(agentId === undefined ? {} : { agentId }).catch(() => undefined)
   return lane !== 'main' && lane !== 'top-level-agent'
-}
-
-async function scriptAt($: EngineInterface, path: string): Promise<Script | undefined> {
-  const stat = await $.fs.stat(path, { resolve: true })
-  if (stat.kind !== 'file') return undefined
-  if (stat.size > 1_000_000) return { kind: 'program' }
-  const text = await $.fs.read(path)
-  return text.includes('\0') ? { kind: 'program' } : { kind: 'text', text }
-}
-
-async function suiteRefusalOf($: EngineInterface, command: unknown, agentId: string | undefined, sessionAttended: boolean | undefined): Promise<string | undefined> {
-  const lane = await $.workbench.callerLane(agentId === undefined ? {} : { agentId }).catch((): WorkbenchCallerLane => 'main')
-  if (lane === 'top-level-agent') return undefined
-  if (lane === 'sub-agent' && (sessionAttended !== true || (await read($, suiteRunners)).some(runner => runner.id === agentId))) return undefined
-  const { home, pluginRoots } = await suiteRootsOf($)
-  const refusal = await suiteRefusal(typeof command === 'string' ? command : '', await $.session.cwd(), home, pluginRoots, path => scriptAt($, path), lane === 'sub-agent')
-  if (refusal === undefined || (await $.env.get('WORKBENCH_ORCHESTRATOR')) === '0' || !(await orchestratorOn($))) return undefined
-  return refusal
-}
-
-async function suiteRootsOf($: EngineInterface): Promise<{ home: string | undefined; pluginRoots: string[] }> {
-  const home = await $.env.get('HOME')
-  const configDir = await $.env.get('CLAUDE_CONFIG_DIR')
-  const registries = [...new Set([configDir, home && `${home}/.claude`].filter(dir => dir?.startsWith('/')).map(dir => `${dir}/plugins/installed_plugins.json`))]
-  const installed = (await Promise.all(registries.map(path => readIfAny($, path)))).flatMap(text => (text === undefined ? [] : installPathsOf(text)))
-  return { home, pluginRoots: [(await $.env.get('CLAUDE_PLUGIN_ROOT')) || $.plugin.root, ...installed] }
 }
 
 const MIRROR_OFF: ReadonlySet<string> = new Set(['false', 'no', 'off', '0'])
@@ -2539,12 +2510,6 @@ export const register: Register = on => {
     return { ...result, block: teardown }
   })
 
-  on('classic.SubagentStop', async ($, e, next) => {
-    const result = await next(e)
-    if (result.block === undefined) await update($, suiteRunners, runners => runners.filter(runner => runner.root !== e.agent_id)).catch(() => undefined)
-    return result
-  })
-
   const judging = new Set<string>()
   on('tool.call', { tool: JUDGED_TOOL }, async ($, e, next) => {
     try {
@@ -2580,8 +2545,6 @@ export const register: Register = on => {
         ? await unattendedRefusalOf($, e.command, pinsBefore, isSubAgent).catch(() => UNATTENDED_PUSH_REFUSAL)
         : undefined
     if (unattended !== undefined) return { deny: unattended }
-    const suite = e.tool === 'Bash' ? await suiteRefusalOf($, e.command, e.agentId, sessionAttended).catch(() => GUARD_FAILED) : undefined
-    if (suite !== undefined) return { deny: suite }
     if (e.tool === 'Bash') await repairBeforeGit($, e.command, sessionAttended === true).catch(() => undefined)
     if (verdict !== undefined) {
       const result = await next(e)
@@ -3015,20 +2978,6 @@ export const register: Register = on => {
       }
     }
     return changed ? { ...result, instructionFiles: kept } : result
-  })
-
-  on('agent.spawn', async ($, e, next) => {
-    const result = await next(e)
-    const id = result.agentId
-    if (id === undefined) return result
-    const isRoot = e.parentAgentId === undefined && isFinalRunDispatch(e.subagentType, e.prompt)
-    await read($, suiteRunners)
-      .then(runners => {
-        const root = isRoot ? id : runners.find(runner => runner.id === e.parentAgentId)?.root
-        return root === undefined ? undefined : update($, suiteRunners, all => [...all, { id, root }])
-      })
-      .catch(() => undefined)
-    return result
   })
 
   // A sub-agent's system prompt is its own, so it gets the rules as context at

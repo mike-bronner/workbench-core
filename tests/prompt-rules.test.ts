@@ -511,7 +511,7 @@ describe('the working rules on commits and code comments', () => {
     expect(RULES).toContain('A source git resolves to a tag, such as `tags/<name>` or a tag object, is a tag push. A push on a line that also changes git configuration, through `git config`, `git remote`, `export` or an assignment, is no ordinary push in any lane, and those lanes are refused it: run the change and the push as lines of their own.')
     expect(RULES).toContain('In those lanes a push runs only when the gate reads every source as an existing local branch or `HEAD`, with a configured remote and no option but `-u` or `--set-upstream`, `-q` or `--quiet`, `-v` or `--verbose`, `--no-follow-tags`, `--no-recurse-submodules`, `--recurse-submodules=no` or `=check`, `--verify` or `--no-verify`, `--atomic` or `--no-atomic`, `--progress` or `--no-progress`, `--porcelain`, `-n` or `--dry-run`, `--signed` or `--no-signed`, and `-o` or `--push-option`, on a line that holds nothing else but `git add`, `git commit`, `git status`, a config read or a `cd`. A git alias the gate cannot read, `git send-pack`, `git http-push` and a GitHub API write of a tag are refused there too.')
     expect(RULES).toContain('A line that holds only plain commits and ordinary pushes opens no permission prompt. A sub-agent is refused any other form, such as a `-c` option, `--no-verify`, `--tags`, a tag, a refspec with `:` or a wrapper. In the main session and in a top-level `-p` run, a commit in another form, such as one with a `-c` option or `--no-verify`, runs with no question too. In the main session any other push asks. A commit or push behind a wrapper such as `env` is refused in every lane. A `commit --amend` is a history rewrite, and it asks as one. A push that forces or deletes is refused outright.')
-    expect(RULES).toContain('In the main session, a local `git merge`, or a `git pull` that does not rebase, onto a feature branch runs with no question, whatever it merges, a ledger unit branch, a fast-forward, `--squash` and `--no-commit` included. So land a unit branch with a plain line, such as `git merge --squash unit/<name>`, and ask nothing first. A squash landing makes no commit, and the one commit of the task follows the green final suite run.')
+    expect(RULES).toContain('In the main session, a local `git merge`, or a `git pull` that does not rebase, onto a feature branch runs with no question, whatever it merges, a ledger unit branch, a fast-forward, `--squash` and `--no-commit` included. So land a unit branch with a plain line, such as `git merge --squash unit/<name>`, and ask nothing first. A squash landing makes no commit, so commit the landed unit next.')
     for (const gone of [
       'Work the user did not ask to commit',
       'Any other form asks in the main session',
@@ -641,14 +641,11 @@ describe('the working rule on one project per session', () => {
     expect(row).toContain('inside this project, a git worktree of its repository, or a scratch root')
   })
 
-  test('the gates table lists the full-suite gate', () => {
-    const row = RULES.split('\n').find(line => line.startsWith('| Full-suite gate |')) ?? ''
-    expect(row).toContain('The main agent and its sub-agents do not run a project\'s full test suite, directly or through a script, or a script it cannot read.')
-    expect(row).toContain('the orchestrator asks Mike whether he runs it himself or Holmes runs it in a `Final suite run:` dispatch.')
-    expect(row).toContain('Only that Holmes and the helpers it dispatches run it. The exemption ends when that Holmes stops, so a Holmes resumed after its stop is refused, and so are the helpers it then dispatches. A sub-agent the gate refuses stops and hands back.')
-    expect(row).toContain('One test file, a filter or one case still runs.')
-    expect(row).toContain('In a session no one sits at, such as the pipeline or a `-p` run, sub-agents run anything.')
-    expect(row).not.toContain('Sub-agents run anything.')
+  test('no rule refuses a test run, and the full suite runs once at the end, by Holmes, before one push', () => {
+    expect(RULES.split('\n').some(line => line.startsWith('| Full-suite gate |'))).toBe(false)
+    expect(RULES).not.toContain('Final suite run:')
+    expect(RULES).not.toContain('the one commit of the task follows the green final suite run')
+    expect(RULES).toContain('- During development, commit as often as the work needs. Any agent may run any test, the full suite included. The full suite runs once, at the end of development. Holmes runs that final suite, and nobody asks Mike first. When it passes, push the branch once, then ask the landing question below.')
   })
 })
 

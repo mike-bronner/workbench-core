@@ -93,11 +93,10 @@ criterion names a result, never a method.
 A criterion never demands a run of the full test suite, such as "the full suite
 passes" or "all tests are green". A brief copies the criteria, so such a
 criterion puts a slow full run into the developer's work. The full suite runs
-once, at the end, in one of two places. For local, uncommitted work, it runs
-after every other review finding is fixed, and Mike picks who runs it: he runs
-it himself, or Holmes runs it as his last step. For an
-Index-mode pull request, CI on the pull request is that one run, and Holmes
-adds no run of his own. A criterion about tests names the tests the change
+once, at the end of development, in one of two places. For local work, it runs
+after every other review finding is fixed, and Holmes runs it as his last step,
+with no question to Mike first. For an Index-mode pull request, CI on the pull
+request is that one run, and Holmes adds no run of his own. A criterion about tests names the tests the change
 touches instead. For example, the change's own tests pass, or the existing tests
 that cover the changed files pass.
 

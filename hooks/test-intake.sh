@@ -53,8 +53,9 @@ has "no gap means no question"                       'When no question passes th
 has "step 4 derives acceptance criteria"             '### 4\. Acceptance criteria Derive them from the goal and the context'
 has "each criterion is observable"                   'check without asking you'
 has "no criterion demands a full-suite run"          'A criterion never demands a run of the full test suite'
-has "the full suite runs once, at the end"           'The full suite runs once, at the end, in one of two places'
-has "Mike picks who runs it for local work"          'For local, uncommitted work, it runs after every other review finding is fixed, and Mike picks who runs it: he runs it himself, or Holmes runs it as his last step'
+has "the full suite runs once, at the end"           'The full suite runs once, at the end of development, in one of two places'
+has "Holmes runs it for local work, with no question" 'For local work, it runs after every other review finding is fixed, and Holmes runs it as his last step, with no question to Mike first'
+lacks "Mike is not asked who runs the final suite"   'Mike picks who runs it'
 has "CI on an Index-mode pull request is that run"   'For an Index-mode pull request, CI on the pull request is that one run, and Holmes adds no run of his own'
 if printf '%s' "$FLAT" | grep -qF -- 'as the last step before a push, a commit, or a pull request marked ready'; then
   no "no final run is given to Holmes before every push" "found the old sentence"

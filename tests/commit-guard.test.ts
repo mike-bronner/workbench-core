@@ -533,6 +533,21 @@ describe('the commit guard in the hooks module: each lane reaches it', () => {
     expect(await refusalOf($, b, 'git commit --no-verify -m "fix: 🐛 Read a >! b as text."', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
   })
 
+  test('a sub-agent commits plainly when the message holds an escaped or single-quoted $, and is still refused a real expansion', async ($, on) => {
+    const b = bench(on)
+    await $.session.start(start())
+    await $.prompt.submit({ text: 'delegate it', wait: false, origin: PERSON })
+    const reported = 'git -C /repo commit -m "fix: 🐛 Read the plugin root." -m "The hook now reads \\${CLAUDE_PLUGIN_ROOT} from its own folder."'
+    expect(await refusalOf($, b, reported, 'a1')).toBeUndefined()
+    expect(await refusalOf($, b, 'git commit -m "fix: 🐛 Cost is \\$5."', 'a1')).toBeUndefined()
+    expect(await refusalOf($, b, "git commit -m 'fix: 🐛 Read ${CLAUDE_PLUGIN_ROOT} as text.'", 'a1')).toBeUndefined()
+    expect(await refusalOf($, b, "git commit -m 'fix: 🐛 Read $(cmd) and `cmd` as text.'", 'a1')).toBeUndefined()
+    for (const message of ['$VAR', '${VAR}', '$(cat msg.txt)', '`cat msg.txt`', '\\$X and $VAR', '$HOME/x']) {
+      expect(await refusalOf($, b, `git commit -m "fix: 🐛 Read ${message}."`, 'a1')).toBe(SUBAGENT_REFUSAL.deny)
+    }
+    expect(await refusalOf($, b, 'git commit -m fix:$VAR', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
+  })
+
   test('a forced push is refused in Mike\'s session, even under his typed push', async ($, on) => {
     const b = bench(on)
     await $.session.start(start())

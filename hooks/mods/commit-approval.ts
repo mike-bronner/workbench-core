@@ -44,7 +44,7 @@
 import type { WorkbenchShellStatement as ShellStatement } from '../../types'
 import { MERGE_MUTATION, findOps } from './commit-guard'
 import { hiddenCommandRefusal, isPartlyRead } from './guards'
-import { ASSIGNMENT, GIT_VALUE_OPTIONS, KEYWORDS, SHELLS, WRAPPERS, commandsOf, decodedOf, cdOperandsOf, expandingOf, isEscaped, isExpanded, movesFolder, nameOf, parseShell, shellScriptOf } from './shell'
+import { ASSIGNMENT, GIT_VALUE_OPTIONS, KEYWORDS, SHELLS, WRAPPERS, commandsOf, decodedOf, cdOperandsOf, expandingOf, isEscaped, isExpandedAt, movesFolder, nameOf, parseShell, shellScriptOf } from './shell'
 
 export { commandsOf }
 
@@ -1724,7 +1724,7 @@ const isPlainPrMerge = (args: readonly string[]): boolean =>
 
 const callOf = (st: ShellStatement): RequestedCall | undefined => {
   const isPlain =
-    st.depth === 0 && st.nameAt === 0 && st.isPlaced && st.escaped.length === 0 && st.redirects.every(r => !r.isReal) && st.heredocs.length === 0 && !st.words.some((word, at) => expandsAt(st, at) && isExpanded(word))
+    st.depth === 0 && st.nameAt === 0 && st.isPlaced && st.escaped.length === 0 && st.redirects.every(r => !r.isReal) && st.heredocs.length === 0 && !st.words.some((_, at) => isExpandedAt(st, at))
   if (!isPlain) return undefined
   if (st.name === 'gh') {
     const [group, verb] = st.args

@@ -157,6 +157,16 @@ describe('AC2: the permission dialog of a plain main-session commit is answered 
       expect({ line, decision: await asked($, line) }).toEqual({ line, decision: undefined })
     }
   })
+
+  test('a $ the shell does not expand leaves the commit plain, and a real expansion does not', async ($, on) => {
+    project(await typed($, on, 'look this over'))
+    for (const line of ['git commit -m "fix: 🐛 Cost is \\$5."', 'git commit -m "fix: 🐛 Read \\${X}."', "git commit -m 'fix: 🐛 Read ${X}.'", 'git commit -m "$X/y"']) {
+      expect({ line, decision: await asked($, line) }).toEqual({ line, decision: ALLOW })
+    }
+    for (const line of ['git commit -m "fix: 🐛 Read $VAR."', 'git commit -m "fix: 🐛 Read ${VAR}."', 'git commit -m "$(cat msg.txt)"', 'git commit -m "`cat msg.txt`"', 'git commit -m "a\\\\$HOME"', 'git commit -m $X/y', "git commit -m $(echo 'x --amend -m')x/y"]) {
+      expect({ line, decision: await asked($, line) }).toEqual({ line, decision: undefined })
+    }
+  })
 })
 
 describe('AC3: a prompt Mike types approves the actions it names, for that turn', () => {
@@ -512,7 +522,15 @@ describe('AC4: an action the prompt did not name is still refused, and the appro
     expect(plainCallsOf('git add -A && git commit -m "fix: 🐛 X."', 'push')).toEqual([])
     expect(plainCallsOf('git status && git push -u origin feat', 'push')).toEqual([{ action: 'push', remote: 'origin', refs: ['feat'] }])
     expect(plainCallsOf('git commit -m "fix: 🐛 X." && git push', 'push')).toEqual([{ action: 'push', refs: [] }])
+    expect(plainCallsOf('git commit -m "fix: 🐛 Cost is \\$5."', 'commit')).toEqual([{ action: 'commit' }])
+    expect(plainCallsOf("git commit -m 'fix: 🐛 Read ${X}.'", 'commit')).toEqual([{ action: 'commit' }])
+    expect(plainCallsOf('git commit -m "$X/y"', 'commit')).toEqual([{ action: 'commit' }])
     for (const [line, action] of [
+      ['git commit -m "fix: 🐛 Read $VAR."', 'commit'],
+      ['git commit -m "a\\\\$HOME"', 'commit'],
+      ['git commit -m $X/y', 'commit'],
+      ["X='x --no-verify -m'; git commit -m $X/y", 'commit'],
+      ["git commit -m $(echo 'x --amend -m')x/y", 'commit'],
       ['git commit --no-verify -m "fix: 🐛 X."', 'commit'],
       ['git commit -m "fix: 🐛 X." a.ts', 'commit'],
       ['HUSKY=0 git commit -m "fix: 🐛 X."', 'commit'],

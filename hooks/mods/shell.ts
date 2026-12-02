@@ -1378,6 +1378,7 @@ function subcommandAt(name: string, args: readonly string[]): number {
 const EXPANDING = new WeakMap<ShellStatement, readonly number[]>()
 const DECODED = new WeakMap<ShellStatement, readonly number[]>()
 const GLOBBING = new WeakMap<ShellStatement, readonly number[]>()
+const MARKED = new WeakMap<ShellStatement, readonly string[]>()
 
 // A statement from one lexed command, or undefined for one that holds nothing
 // but keywords.
@@ -1435,10 +1436,18 @@ function statementOf(raw: Raw, reading: Reading): ShellStatement | undefined {
   EXPANDING.set(statement, [...raw.expanding])
   DECODED.set(statement, [...raw.decoded])
   GLOBBING.set(statement, [...raw.globbing])
+  MARKED.set(statement, marked.map(word => word.replaceAll(ESCAPED, '')))
   return statement
 }
 
 export const expandingOf = (statement: ShellStatement): readonly number[] | undefined => EXPANDING.get(statement)
+
+export const isExpandedAt = (statement: ShellStatement, at: number): boolean => {
+  const marked = MARKED.get(statement)
+  const expanding = EXPANDING.get(statement)
+  if (marked === undefined || expanding === undefined) return /[$`]/.test(statement.words[at] ?? '')
+  return expanding.includes(at) && isExpanded(marked[at] ?? '')
+}
 
 export const decodedOf = (statement: ShellStatement): readonly number[] | undefined => DECODED.get(statement)
 

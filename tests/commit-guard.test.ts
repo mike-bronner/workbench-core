@@ -548,6 +548,16 @@ describe('the commit guard in the hooks module: each lane reaches it', () => {
     expect(await refusalOf($, b, 'git commit -m fix:$VAR', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
   })
 
+  test('a sub-agent is refused an unquoted variable or substitution before a path, which bash splits into options, and a quoted one stays plain', async ($, on) => {
+    const b = bench(on)
+    await $.session.start(start())
+    await $.prompt.submit({ text: 'delegate it', wait: false, origin: PERSON })
+    expect(await refusalOf($, b, "X='x --no-verify -m'; git commit -m $X/y", 'a1')).toBe(SUBAGENT_REFUSAL.deny)
+    expect(await refusalOf($, b, "X='x --amend -m'; git commit -m $X/y", 'a1')).toBe(SUBAGENT_REFUSAL.deny)
+    expect(await refusalOf($, b, "git commit -m $(echo 'x --amend -m')x/y", 'a1')).toBe(SUBAGENT_REFUSAL.deny)
+    expect(await refusalOf($, b, 'git commit -m "$X/y"', 'a1')).toBeUndefined()
+  })
+
   test('a forced push is refused in Mike\'s session, even under his typed push', async ($, on) => {
     const b = bench(on)
     await $.session.start(start())

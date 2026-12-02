@@ -64,6 +64,10 @@ export function install(b: Bench, answer: (key: string) => Fact, scripts: WorldS
       const count = ask('remotes', (rest.at(-1) ?? '').replace(/^refs\/remotes\/\*\//, ''))
       return count === null ? reply('', 128) : reply(Array.from({ length: Number(count) }, (_, i) => `refs/remotes/r${i}/x\n`).join(''))
     }
+    if (rest[0] === 'worktree' && rest[1] === 'list') {
+      const listed = peek(`git\tworktrees\t${dir}\t`)
+      return listed === null ? reply('', 128) : reply(listed.split('\n').map(path => `worktree ${path}\0HEAD 0000\0branch refs/heads/x\0\0`).join(''))
+    }
     if (rest[0] === 'config' && rest[1] === '--get') {
       const value = ask('alias', (rest[2] ?? '').replace(/^alias\./, ''))
       return value === null ? reply('', 3) : value === 'none' ? reply('', 1) : reply(`${value.slice(1)}\n`)
@@ -78,7 +82,13 @@ export function install(b: Bench, answer: (key: string) => Fact, scripts: WorldS
 
 // ─── a modeled world ─────────────────────────────────────────────────────────
 
-export type Repo = { branches?: readonly string[]; remote?: Readonly<Record<string, number>>; tracked?: readonly string[]; aliases?: Readonly<Record<string, string>> }
+export type Repo = {
+  branches?: readonly string[]
+  remote?: Readonly<Record<string, number>>
+  tracked?: readonly string[]
+  aliases?: Readonly<Record<string, string>>
+  worktrees?: readonly string[]
+}
 
 export type ModelSpec = {
   // Every folder and file, absolute and spelled as on disk. A folder's
@@ -172,6 +182,7 @@ export function model(spec: ModelSpec): (key: string) => Fact {
     if (a === 'commit') return c === 'HEAD' || (r.branches ?? []).includes(c) ? 'yes' : 'no'
     if (a === 'remotes') return String((r.remote ?? {})[c] ?? 0)
     if (a === 'alias') return (r.aliases ?? {})[c] === undefined ? 'none' : `=${(r.aliases ?? {})[c]}`
+    if (a === 'worktrees') return [repo[0], ...(r.worktrees ?? [])].join('\n')
     return null
   }
 }

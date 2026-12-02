@@ -30,9 +30,9 @@ const WORLD = model({
     '/repo', '/repo/sub', '/repo/build', '/victim', '/victim-repo', '/vault', '/vault/insights', '/Users', HOME, `${HOME}/Developer`, PAD, `${PAD}/old`,
     '/private', '/private/tmp', '/private/tmp/claude-501', '/private/tmp/claude-501/-repo', '/private/tmp/claude-501/-repo/0f3c', SESSION_PAD,
     `${SESSION_PAD}/probe`, '/private/var', '/private/var/folders', '/private/var/folders/xy', TEMP, `${TEMP}/tmp.abc`, '/private/tmp/claude-scratch-left',
-    '/private/tmp/claude-scratch-theirs', '/cache', MARKERS, '/db',
+    '/private/tmp/claude-scratch-theirs', '/cache', MARKERS, '/db', '/repo/safe',
   ],
-  files: ['/repo/file.txt', '/victim/keep.txt', `${MARKERS}/sid-1.json`, '/db/reset.sql', '/db/seed.sql'],
+  files: ['/repo/file.txt', '/victim/keep.txt', `${MARKERS}/sid-1.json`, '/db/reset.sql', '/db/seed.sql', '/db/x.sql', '/repo/safe/x.sql'],
   links: { '/tmp': '/private/tmp', '/repo/escape': '/victim' },
   foreign: ['/private/tmp/claude-scratch-theirs'],
   repos: {
@@ -40,7 +40,7 @@ const WORLD = model({
     '/victim-repo': { branches: ['main'], tracked: ['file.txt'], aliases: { co: 'checkout' } },
     '/vault': { branches: ['main'], tracked: ['insights/a.md'] },
   },
-  sql: { '/db/reset.sql': 'DROP TABLE users;', '/db/seed.sql': "INSERT INTO users VALUES ('drop table');" },
+  sql: { '/db/reset.sql': 'DROP TABLE users;', '/db/seed.sql': "INSERT INTO users VALUES ('drop table');", '/db/x.sql': 'DROP TABLE users;', '/repo/safe/x.sql': 'SELECT 1;' },
 })
 const ROOTS = rootsOf([PAD, SESSION_PAD, TEMP], '/private/tmp', MARKERS)
 
@@ -180,6 +180,9 @@ describe('AC3: an out-of-root target asks, and an unreadable one is refused', ()
       'git -C /victim-repo rm -f file.txt',
       `rm -rf ~/Developer/scratchpad/old`,
       'timeout 5 git status && rm -rf /victim/keep.txt',
+      'cd /victim; coproc cd /repo; rm -f keep.txt',
+      'cd /victim; coproc { true; cd /repo; }; rm -f keep.txt',
+      'cd /victim; coproc {\ncd /repo\n}\nrm -f keep.txt',
     ]
     expect(await decisions($, b, lines)).toEqual(all(lines, 'ask'))
   })
@@ -201,6 +204,30 @@ describe('AC3: an out-of-root target asks, and an unreadable one is refused', ()
       'rm -rf "$HOME/x"',
       'rm -rf /repo/*',
       'rm -rf /repo/{a,b}',
+      'rm -f ^zz/keep.txt',
+      'rm -f esc#ape/keep.txt',
+      'rm -f escape~x/keep.txt',
+      'cd /repo/sub && cd /repo/sub /victim && rm -f keep.txt',
+      'cd /repo/sub && pushd /repo/sub /victim && rm -f keep.txt',
+      'cd /victim && cd /repo && - && rm -f keep.txt',
+      'cd /victim && cd /repo && 1 && rm -f keep.txt',
+      'cd /repo && noglob cd /victim && rm -f keep.txt',
+      'noglob rm -f /victim/keep.txt',
+      'nocorrect rm -f /victim/keep.txt',
+      'repeat 1 rm -f /victim/keep.txt',
+      'cd /repo -x; rm -f keep.txt',
+      'cd /repo -/../../victim; rm -f keep.txt',
+      'pushd /repo -x; rm -f keep.txt',
+      'cd /repo && cd -1 && rm -f keep.txt',
+      'if [[ -d escape ]] { cd escape }; rm -f keep.txt',
+      'while [[ -d escape ]] { cd escape; break }; rm -f keep.txt',
+      'repeat 0 do\ncd escape\ndone\nrm -f keep.txt',
+      'repeat 1 do rm -rf /victim/x; done',
+      'repeat 1 { rm -rf /victim/x }',
+      'git clea? -fd',
+      'git build#',
+      'git -C /repo rese[t] --hard',
+      'cd /victim; coproc { cd /repo }; rm -f keep.txt',
       'rm -rf ~other/x',
       'rm -rf $(pwd)/x',
       'for f in *; do rm -rf "$f"; done',
@@ -333,6 +360,15 @@ describe('the database and vault-git guards', () => {
       'cd /db && psql -f reset.sql',
       'cat /db/reset.sql | psql',
       'psql -f "$F"',
+      'psql -f /db/a#b.sql',
+      'noglob psql -f /db/reset.sql',
+      'cd /repo && noglob cd /db && psql -f reset.sql',
+      'cd /db; repeat 0 do\ncd /repo/safe\ndone\npsql -f x.sql',
+      'cd /db; if [[ -d /repo/safe ]] { cd /repo/safe }; psql -f x.sql',
+      'cd /db; while [[ -d /repo/safe ]] { cd /repo/safe; break }; psql -f x.sql',
+      'cd /db; cd /repo/safe -x; psql -f x.sql',
+      'cd /db; coproc cd /repo/safe; psql -f x.sql',
+      'cd /db; coproc { true; cd /repo/safe; }; psql -f x.sql',
     ]
     expect(await decisions($, b, lines)).toEqual(all(lines, 'deny'))
     expect(checkSql('DELETE FROM users WHERE id = 1')).toBeUndefined()
@@ -349,7 +385,9 @@ describe('the database and vault-git guards', () => {
 
   test('a git write in the vault is refused, and read-only git there runs', async ($, on) => {
     const b = await session($, on)
-    const refused = ['git -C /vault rm insights/a.md', 'cd /vault && git add .', 'git --git-dir=/vault/.git commit -m x', 'git -C /VAULT stash', 'git -C /vault branch -D x']
+    const refused = ['git -C /vault rm insights/a.md', 'cd /vault && git add .', 'git --git-dir=/vault/.git commit -m x', 'git -C /VAULT stash', 'git -C /vault branch -D x', 'git -C /vault^x add .',
+      'noglob git -C /vault add .', 'repeat 1 git -C /vault add .', 'cd /repo && noglob cd /vault && git add .', 'cd /vault; coproc cd /repo; git add .', 'cd /vault; coproc { true; cd /repo; }; git add .',
+    ]
     expect(await decisions($, b, refused)).toEqual(all(refused, 'deny'))
     b.cwd = '/vault'
     expect((await verdict($, b, 'git commit -m x')).decision).toBe('deny')

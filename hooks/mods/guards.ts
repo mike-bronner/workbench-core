@@ -34,7 +34,7 @@
 
 import type { WorkbenchShellParse as ShellParse, WorkbenchShellStatement as Statement } from '../../types'
 import { LEDGER_RULES, LEDGER_WRITE_REFUSAL } from './ledger.ts'
-import { SHELLS, nameOf, parseShell, shellScriptOf } from './shell.ts'
+import { SHELLS, movesFolder, nameOf, parseShell, shellScriptOf } from './shell.ts'
 
 // The tools a guard judges. When the tool.call hook fails before it passes one
 // of them on, its .catch refuses the call: Agent and SendMessage too, so a
@@ -864,7 +864,7 @@ const exemptTarget = (s: Statement, parse: ShellParse): string | undefined => {
 const MAKES_SPECIAL: ReadonlySet<string> = new Set(['mkfifo', 'mknod', 'ln', 'link'])
 
 const changesAnyDirectory = (parse: ShellParse): boolean =>
-  parse.statements.some(s => s.name === 'cd' || s.name === 'pushd' || s.name === 'popd' || changesDirectory(s))
+  parse.statements.some(s => movesFolder(s) || changesDirectory(s))
 
 // The literal targets of the heredocs that may be exempt, for the caller to
 // stat. Each is exempt only when the caller finds it missing or a regular file.

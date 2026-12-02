@@ -46,7 +46,20 @@ const EQUALS_RANDOM_LINES: readonly string[] = [
 const isEqualsLine = ([line]: readonly [string, string]): boolean => EQUALS_LINES.includes(line) || EQUALS_RANDOM_LINES.includes(line)
 const COMMENT_RANDOM_LINES: readonly string[] = ['<(\n= "esac" # $HOME<<<\ngit push function)\n${x@P}']
 const isCommentLine = ([line]: readonly [string, string]): boolean => COMMENT_RANDOM_LINES.includes(line)
-const isNamed = (pair: readonly [string, string]): boolean => isEqualsLine(pair) || isCommentLine(pair)
+const CLOBBER_LINES: readonly string[] = ['>>| case if git push']
+const isClobberLine = ([line]: readonly [string, string]): boolean => CLOBBER_LINES.includes(line)
+const isCoprocLine = ([line]: readonly [string, string]): boolean => line.includes('coproc')
+const isNamed = (pair: readonly [string, string]): boolean => isEqualsLine(pair) || isCommentLine(pair) || isClobberLine(pair) || isCoprocLine(pair)
+
+const readsAsBeforeOnceCertain = ([line, hash]: readonly [string, string]): boolean => {
+  const parse = parseShell(line)
+  const uncertain = parse.statements.filter(s => !s.isCertain)
+  for (let mask = 0; mask < 1 << uncertain.length; mask++) {
+    uncertain.forEach((s, k) => { s.isCertain = (mask & (1 << k)) !== 0 })
+    if (hashOf(readingOf({ ...shell, parseShell: () => parse }, line)) === hash) return true
+  }
+  return false
+}
 
 const randomPairs = (): (readonly [string, string])[] =>
   randomLines(RANDOM_SEED, RANDOM_COUNT).map((line, k) => [line, RANDOM_SNAPSHOT[k] as string])
@@ -120,6 +133,21 @@ describe('AC3: every line reads as the reader of 23ff5c3 read it', () => {
     for (const [line] of [...snapshot, ...random]) expect([line, parseShell(line).unknowns.includes('expansion')]).toEqual([line, true])
     expect(changed([...snapshot, ...random])).toEqual([...EQUALS_LINES, ...EQUALS_RANDOM_LINES])
     expect(changed([...snapshot, ...random], 'expansion')).toEqual([])
+  })
+
+  test("each named clobber line holds zsh's >>| operator, so it now reads one append redirect to the next word", () => {
+    const snapshot = SNAPSHOT.filter(isClobberLine)
+    expect(snapshot.map(([line]) => line)).toEqual([...CLOBBER_LINES])
+    expect(randomPairs().filter(isClobberLine)).toEqual([])
+    for (const [line] of snapshot) expect([line, parseShell(line).statements[0]?.redirects[0]]).toEqual([line, { op: '>>', fd: '', target: 'case', isReal: true }])
+    expect(changed(snapshot)).toEqual([...CLOBBER_LINES])
+  })
+
+  test('each line holding coproc reads as 23ff5c3 read it, once some of its uncertain statements are certain again', () => {
+    const pairs = [...SNAPSHOT, ...randomPairs()].filter(isCoprocLine)
+    expect(changed(SNAPSHOT.filter(isCoprocLine))).toEqual(expect.arrayContaining(['coproc git push', 'coproc NAME { git push; }']))
+    expect(pairs.filter(pair => changed([pair]).length > 0 && !readsAsBeforeOnceCertain(pair))).toEqual([])
+    expect(readsAsBeforeOnceCertain(SNAPSHOT.find(isClobberLine) as readonly [string, string])).toBe(false)
   })
 
   test('control: a snapshot hash tells two readings apart', () => {

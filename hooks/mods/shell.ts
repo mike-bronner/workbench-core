@@ -79,6 +79,36 @@ const HEREDOC = '\uE001'
 
 export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/
 
+export const GLOB_MARKS = '*?[]{}^#~<>'
+
+export const holdsGlob = (word: string): boolean => [...word].some((c, i) => GLOB_MARKS.includes(c) && (c !== '~' || i > 0))
+
+const DECLARERS: ReadonlySet<string> = new Set(['export', 'typeset', 'declare', 'local', 'readonly', 'integer', 'float'])
+
+export const isDirectoryAlias = (name: string): boolean => /^(-|\d+)$/.test(name)
+
+export function cdOperandsOf(args: readonly string[]): string[] | undefined {
+  const operands: string[] = []
+  let isOption = true
+  for (const arg of args) {
+    if (isOption && arg === '--') isOption = false
+    else if (isOption && /^-[qsLP]+$/.test(arg)) continue
+    else if (/^[-+]\d+$/.test(arg) || (isOption && arg.startsWith('-') && arg !== '-')) return undefined
+    else {
+      isOption = false
+      operands.push(arg)
+    }
+  }
+  return operands
+}
+
+export const PRECOMMANDS: ReadonlySet<string> = new Set(['noglob', 'nocorrect', 'repeat'])
+
+const FOLDER_MOVES: ReadonlySet<string> = new Set(['cd', 'pushd', 'popd'])
+
+export const movesFolder = (s: { name: string; args: readonly string[] }): boolean =>
+  FOLDER_MOVES.has(s.name) || isDirectoryAlias(s.name) || (PRECOMMANDS.has(s.name) && s.args.some(arg => FOLDER_MOVES.has(nameOf(arg))))
+
 export const SHELLS: ReadonlySet<string> = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish'])
 
 // Reserved words that stand before a command and run nothing themselves.
@@ -89,7 +119,7 @@ export const KEYWORDS: ReadonlySet<string> = new Set(['if', 'then', 'else', 'eli
 const CLOSERS: ReadonlySet<string> = new Set(['}', 'fi', 'done', 'esac'])
 
 // Reserved words after which a statement may not run.
-const BRANCHES: ReadonlySet<string> = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', 'case', 'for', 'select', 'function'])
+const BRANCHES: ReadonlySet<string> = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', 'case', 'for', 'select', 'function', 'repeat'])
 
 // How a wrapper's own options are read, so the command after them is placed.
 // Short letters: `value` takes the next word (or the rest of its cluster),
@@ -723,13 +753,15 @@ type Raw = {
   // shell expands (unquoted or inside double quotes).
   expanding: number[]
   decoded: number[]
+  globbing: number[]
   // Whether the command stands inside a [[ ]] test, wholly or in part.
   isTest: boolean
 }
 
 // The redirect operators, longest first. Only these shapes are read, so a
 // following `|`, `&` or `-` is never taken into an operator (`>&-|cmd`).
-const OPERATORS = ['&>>', '&>', '<<<', '<<-', '<<', '<>', '<&', '<', '>>', '>&', '>|', '>']
+const OPERATORS = ['&>>!', '&>>|', '&>>', '&>!', '&>|', '&>', '<<<', '<<-', '<<', '<>', '<&', '<', '>>!', '>>|', '>>', '>&!', '>&|', '>&', '>!', '>|', '>']
+const CLOBBERS: Readonly<Record<string, string>> = { '&>>!': '&>>', '&>>|': '&>>', '&>!': '&>', '&>|': '&>', '>>!': '>>', '>>|': '>>', '>&!': '&>', '>&|': '&>', '>!': '>|' }
 
 // The index of the first `)` of the `))` that closes arithmetic whose text
 // starts at `from`, or -1 when a lone `)` closes it first, which makes it a
@@ -797,6 +829,8 @@ function lex(text: string, reading: Reading, source: ShellSource, depth: number,
   let heredocs: ShellHeredoc[] = []
   let expanding: number[] = []
   let decoded: number[] = []
+  let globbing: number[] = []
+  let isGlobbing = false
   // Whether the word holds a `$` inside double quotes.
   let isExpanding = false
   let isDecoded = false
@@ -815,6 +849,7 @@ function lex(text: string, reading: Reading, source: ShellSource, depth: number,
   // there still splits the statement, as the old reader did, so a command
   // is never hidden in a test, and the test goes on to its ]].
   let isTest = false
+  let isCoproc = false
   // Whether every word so far is a bare reserved word with no redirect before
   // it, so the next bare word stands where bash reads a reserved word.
   let isHead = true
@@ -839,17 +874,26 @@ function lex(text: string, reading: Reading, source: ShellSource, depth: number,
       isPattern = false
       cases--
     }
+    if (exact && hasWord && target === undefined && isBare && word === '{' && !isTest && words.at(-1) === ']]' && words.includes('[[')) {
+      word = ''
+      hasWord = false
+      endCommand()
+      word = '{'
+      hasWord = true
+    }
     if (hasWord && target === undefined) {
       const isReserved = isHead && isBare
       words.push(word)
       if (isExpanding || word.includes(UNQUOTED)) expanding.push(words.length - 1)
       if (isDecoded) decoded.push(words.length - 1)
+      if (isGlobbing) globbing.push(words.length - 1)
       // FROZEN compat branch: delete only, once the bash/zsh check retires compat.
       if (exact && isReserved && word === 'case') caseAt = words.length - 1
       if (exact && isReserved && word === '[[') isTest = true
       else if (isTest && isBare && word === ']]') isTest = false
       isHead = isReserved && (KEYWORDS.has(word) || word === 'time' || (word === '-p' && words.at(-2) === 'time'))
       if (isReserved && word === 'coproc') {
+        isCoproc = true
         reading.isFed = true
         reading.feeds?.add('coproc')
       }
@@ -873,6 +917,7 @@ function lex(text: string, reading: Reading, source: ShellSource, depth: number,
     isExpanding = false
     isDecoded = false
     isEquals = false
+    isGlobbing = false
   }
   const endCommand = () => {
     endWord()
@@ -890,15 +935,17 @@ function lex(text: string, reading: Reading, source: ShellSource, depth: number,
         heredocs,
         source,
         depth,
-        isCertain: !isUncertain && !['then', 'else', 'elif', 'do', 'case', 'for', 'select', 'function'].includes(head),
+        isCertain: !isUncertain && !isCoproc && !['then', 'else', 'elif', 'do', 'case', 'for', 'select', 'function'].includes(head),
         expanding,
         decoded,
+        globbing,
         isTest: wasTest,
         ...(isPiped && last !== undefined ? { pipedFrom: last } : {}),
       }
       commands.push(command)
       last = command
-      if (BRANCHES.has(head)) isUncertain = true
+      if (BRANCHES.has(head) || isCoproc) isUncertain = true
+      isCoproc = false
       // `case x in` ended here, so its first pattern is still to come. A
       // pattern on the same line, as in `case x in y)`, is read with it.
       if (caseAt !== -1 && words[caseAt + 2] === 'in') {
@@ -913,6 +960,7 @@ function lex(text: string, reading: Reading, source: ShellSource, depth: number,
     heredocs = []
     expanding = []
     decoded = []
+    globbing = []
     start = -1
   }
   // A substitution's commands go in the list, and the outer word goes on.
@@ -1143,7 +1191,7 @@ function lex(text: string, reading: Reading, source: ShellSource, depth: number,
       // FROZEN compat branch: delete only, once the bash/zsh check retires compat.
       if (reading.isCompat) op = c + ((/^[<>&|-]*/.exec(line.slice(i + 1)) as RegExpExecArray)[0] ?? '')
       i += op.length - 1
-      target = { op, fd, target: '', isReal: true }
+      target = { op: CLOBBERS[op] ?? op, fd, target: '', isReal: true }
       redirects.push(target)
     } else if (isArray && (c === ' ' || c === '\t' || c === '\n' || c === ')')) {
       word += c
@@ -1212,7 +1260,8 @@ function lex(text: string, reading: Reading, source: ShellSource, depth: number,
       endCommand()
       isTest = keep
     } else {
-      if (exact && c === '=' && word === '') isEquals = true
+      if (exact && c === '=' && (word === '' || (/^[A-Za-z_][A-Za-z0-9_]*\+?=$/.test(word) && (words.every(w => ASSIGNMENT.test(w)) || words.some(w => DECLARERS.has(w)))))) isEquals = true
+      if (GLOB_MARKS.includes(c)) isGlobbing = true
       word += exact && c === '$' ? UNQUOTED + c : c
       hasWord = true
     }
@@ -1328,6 +1377,7 @@ function subcommandAt(name: string, args: readonly string[]): number {
 
 const EXPANDING = new WeakMap<ShellStatement, readonly number[]>()
 const DECODED = new WeakMap<ShellStatement, readonly number[]>()
+const GLOBBING = new WeakMap<ShellStatement, readonly number[]>()
 
 // A statement from one lexed command, or undefined for one that holds nothing
 // but keywords.
@@ -1384,12 +1434,15 @@ function statementOf(raw: Raw, reading: Reading): ShellStatement | undefined {
   }
   EXPANDING.set(statement, [...raw.expanding])
   DECODED.set(statement, [...raw.decoded])
+  GLOBBING.set(statement, [...raw.globbing])
   return statement
 }
 
 export const expandingOf = (statement: ShellStatement): readonly number[] | undefined => EXPANDING.get(statement)
 
 export const decodedOf = (statement: ShellStatement): readonly number[] | undefined => DECODED.get(statement)
+
+export const globbingOf = (statement: ShellStatement): readonly number[] | undefined => GLOBBING.get(statement)
 
 // What a shell's arguments run, read as the shell reads its options: with -c
 // (in any cluster), the first operand after the options is the script, `--`

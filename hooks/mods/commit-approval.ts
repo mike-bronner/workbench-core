@@ -44,7 +44,7 @@
 import type { WorkbenchShellStatement as ShellStatement } from '../../types'
 import { MERGE_MUTATION, findOps } from './commit-guard'
 import { hiddenCommandRefusal, isPartlyRead } from './guards'
-import { ASSIGNMENT, GIT_VALUE_OPTIONS, KEYWORDS, SHELLS, WRAPPERS, commandsOf, decodedOf, expandingOf, isEscaped, isExpanded, nameOf, parseShell, shellScriptOf } from './shell'
+import { ASSIGNMENT, GIT_VALUE_OPTIONS, KEYWORDS, SHELLS, WRAPPERS, commandsOf, decodedOf, cdOperandsOf, expandingOf, isEscaped, isExpanded, movesFolder, nameOf, parseShell, shellScriptOf } from './shell'
 
 export { commandsOf }
 
@@ -208,6 +208,8 @@ type Walk = { writes: Writes; cds: string[]; dir: string[] | null | undefined; c
 // The command words that move the shell or change its environment: a
 // directory change, or a sourced file, which may set GIT_DIR.
 const PLACE_WORDS: ReadonlySet<string> = new Set(['cd', 'pushd', 'popd', 'source', '.'])
+const isPlaceAt = (words: readonly string[], j: number): boolean =>
+  PLACE_WORDS.has(nameOf(words[j] ?? '')) || movesFolder({ name: nameOf(words[j] ?? ''), args: words.slice(j + 1) })
 
 // Whether words[i] is a command word: every word before it is an assignment,
 // a wrapper or keyword (if, {, !, command, ...), or an option.
@@ -237,9 +239,10 @@ const stepsOf = (steps: string[]): string[] | null =>
   steps.some(step => step.includes('$') || step === '-' || isEscaped(step)) ? null : steps
 
 function moveOf(words: readonly string[]): string {
-  const target = words.slice(1).find(word => !word.startsWith('-') || word === '-') ?? '~'
+  const operands = cdOperandsOf(words.slice(1))
+  const target = operands?.[0] ?? '~'
   const isPlainPushd = words.length === 2 && !/^[+-]/.test(words[1] ?? '')
-  return isBareRelative(target) || (nameOf(words[0] ?? '') === 'pushd' && !isPlainPushd) ? UNKNOWN : target
+  return operands === undefined || operands.length > 1 || isBareRelative(target) || (nameOf(words[0] ?? '') === 'pushd' && !isPlainPushd) ? UNKNOWN : target
 }
 
 function found(walk: Walk, writes: Writes, steps: string[], args: readonly string[] | null = null): void {
@@ -266,7 +269,7 @@ function walkCommand(words: readonly string[], depth: number, isHere: boolean, w
   // command-word place leaves the directory unknown: behind if, {, !, command
   // or an assignment, in a pipeline, behind &, in a subshell, a substitution,
   // a heredoc or a shell -c script.
-  const placeAt = words.findIndex((word, j) => PLACE_WORDS.has(nameOf(word)) && isCommandWord(words, j))
+  const placeAt = words.findIndex((_, j) => isPlaceAt(words, j) && isCommandWord(words, j))
   const head = nameOf(words[0] ?? '')
   if (placeAt === 0 && isHere && !isEscaped(words[0] ?? '') && (head === 'cd' || head === 'pushd')) {
     const to = moveOf(words)
@@ -277,6 +280,7 @@ function walkCommand(words: readonly string[], depth: number, isHere: boolean, w
   if (placeAt !== -1) {
     walk.isUnfollowed = true
     if (['cd', 'pushd'].includes(nameOf(words[placeAt] ?? ''))) walk.moves?.push({ to: moveOf(words.slice(placeAt)), isSure: false })
+    else if (movesFolder({ name: nameOf(words[placeAt] ?? ''), args: words.slice(placeAt + 1) })) walk.moves?.push({ to: UNKNOWN, isSure: false })
   }
   let i = 0
   while (i < words.length) {
@@ -789,7 +793,7 @@ export function movesHead(line: string): boolean {
 }
 
 const isPlacedLine = (line: string, statements: readonly ShellStatement[]): boolean =>
-  !/(^|[^A-Za-z0-9_])GIT_(DIR|WORK_TREE)=/.test(line) && !statements.some(st => PLACE_WORDS.has(st.name) || breaksPlace(st, gitSubOf(st, line)))
+  !/(^|[^A-Za-z0-9_])GIT_(DIR|WORK_TREE)=/.test(line) && !statements.some(st => PLACE_WORDS.has(st.name) || movesFolder(st) || breaksPlace(st, gitSubOf(st, line)))
 
 const REWRITES: ReadonlySet<string> = new Set(['cherry-pick', 'revert', 'am', 'rebase', 'update-ref', 'filter-branch', SHELL_ALIAS])
 

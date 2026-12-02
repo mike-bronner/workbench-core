@@ -268,8 +268,8 @@ import {
 import { databaseRefusal, fileKey } from './mods/destructive-database'
 import type { Fact, FactGetter, ScopeVerdict } from './mods/destructive-scope'
 import { NO_ONE_TO_ASK, dirKey } from './mods/destructive-scope'
-import type { FactHost } from './mods/scope-facts'
-import { answerFact as answerFactOf, scopeOf as scopeOfHost, scopeRootsOf as scopeRootsOfHost, settled as settledOf } from './mods/scope-facts'
+import type { FactHost, ScopeContextOnce, ScopeSession } from './mods/scope-facts'
+import { answerFact as answerFactOf, scopeOf as scopeOfHost, scopeRootsOf as scopeRootsOfHost, settled as settledOf, contextOnce as contextOnceHost, lineInRoots as lineInRootsHost } from './mods/scope-facts'
 import { needsVaultGit, vaultGitRefusal } from './mods/vault-git'
 import type { BodyPart } from './mods/outbound-prose'
 import { PROSE_TOOL_SUFFIXES, UNREAD_BODY, bashBodies, isProseTool, mcpBody, proseFindings, proseOfJson, proseRefusal } from './mods/outbound-prose'
@@ -1820,7 +1820,16 @@ type Guarded = Record<string, unknown> & { tool: string; agentId?: string }
 
 const JUDGED_TOOL = new RegExp(`^(${[...GUARDED].join('|')})$|^mcp__.*(${PROSE_TOOL_SUFFIXES.join('|')})$`)
 
-const IN_SCOPE = 'Destructive-scope guard (workbench-core): every path this command destroys lies inside the project or a scratch root.'
+const IN_SCOPE = 'Destructive-scope guard (workbench-core): every path this command destroys lies inside the project, one of its worktrees or a scratch root.'
+
+const CD_CLEARED = 'Destructive-scope guard (workbench-core): the guards followed every cd on this line. Every folder it runs in and every path it names lies inside the project, one of its worktrees or a scratch root, and no rule, hook or check asks about any of its commands alone.'
+
+const CD_CHECK = /^Compound command contains cd\b/
+
+const isEngineAsk = (r: { decision: string; rule?: string; hook?: string }): boolean => r.decision === 'ask' && r.rule === undefined && r.hook === undefined
+
+const isCdCheck = (r: { decision: string; reason?: string; rule?: string; hook?: string; setting?: string; plugin?: string }): boolean =>
+  isEngineAsk(r) && r.setting === undefined && r.plugin === undefined && CD_CHECK.test(r.reason ?? '')
 
 // Each root with where it lands once its symbolic links are followed. A path
 // that does not resolve keeps its spelling alone.
@@ -1873,8 +1882,23 @@ const answerFact = ($: EngineInterface, key: string): Promise<Fact> => answerFac
 
 const settled = <T>($: EngineInterface, judge: (get: FactGetter) => T): Promise<T> => settledOf(factHostOf($), judge)
 
-const scopeOf = async ($: EngineInterface, line: string, parse: WorkbenchShellParse, home: string | undefined): Promise<ScopeVerdict> =>
-  scopeOfHost(factHostOf($), line, parse, home, { cwd: () => $.session.cwd(), ids: async () => ({ sessionId: await $.session.id(), project: await $.session.root() }) })
+const scopeSessionOf = ($: EngineInterface): ScopeSession => ({ cwd: () => $.session.cwd(), ids: async () => ({ sessionId: await $.session.id(), project: await $.session.root() }) })
+
+const scopeOf = async ($: EngineInterface, line: string, parse: WorkbenchShellParse, home: string | undefined, context?: ScopeContextOnce): Promise<ScopeVerdict> =>
+  scopeOfHost(factHostOf($), line, parse, home, scopeSessionOf($), context)
+
+const shellWord = (word: string): string => (/^[A-Za-z0-9_/.,:=@%+^-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)
+
+async function cdLineClears($: EngineInterface, line: string, parse: WorkbenchShellParse, context: ScopeContextOnce): Promise<boolean> {
+  if (!(await lineInRootsHost(factHostOf($), line, parse, context))) return false
+  for (const s of parse.statements) {
+    if (s.nameAt < 0 || ['cd', 'pushd', 'popd'].includes(s.name)) continue
+    const alone = await $.tool.check({ tool: 'Bash', input: { command: s.words.map(shellWord).join(' ') } })
+    if (alone.decision === 'deny') return false
+    if (alone.decision === 'ask' && (!isEngineAsk(alone) || alone.setting !== undefined || alone.plugin !== undefined)) return false
+  }
+  return true
+}
 
 const scopeRootsOf = async ($: EngineInterface): Promise<{ project: Fact; roots: string[]; fields: string[][] }> =>
   scopeRootsOfHost(factHostOf($), await $.session.id(), await $.session.root())
@@ -2835,12 +2859,16 @@ export const register: Register = on => {
     const command = (e.input as { command?: unknown } | null | undefined)?.command
     if (typeof command !== 'string') return next(e)
     const parse = parseShell(command)
-    const scope = hiddenCommandRefusal(parse) === undefined ? await scopeOf($, command, parse, await $.env.get('HOME')) : ({ kind: 'none' } as const)
+    const home = await $.env.get('HOME')
+    const isHidden = hiddenCommandRefusal(parse) !== undefined
+    const context = contextOnceHost(factHostOf($), home, scopeSessionOf($))
+    const scope = isHidden ? ({ kind: 'none' } as const) : await scopeOf($, command, parse, home, context)
     const beneath = await next(e)
     if (beneath.decision === 'deny') return beneath
     if (scope.kind === 'deny') return { decision: 'deny', reason: scope.reason }
     if (scope.kind === 'ask') return sessionAttended === true ? { decision: 'ask', reason: scope.reason } : { decision: 'deny', reason: `${scope.reason} ${NO_ONE_TO_ASK}` }
-    if (scope.kind === 'allow' && beneath.decision === 'ask' && beneath.rule === undefined && beneath.hook === undefined) return { decision: 'allow', reason: IN_SCOPE }
+    if (scope.kind === 'allow' && isEngineAsk(beneath)) return { decision: 'allow', reason: IN_SCOPE }
+    if (!isHidden && isCdCheck(beneath) && (await cdLineClears($, command, parse, context).catch(() => false))) return { decision: 'allow', reason: CD_CLEARED }
     return beneath
   }).catch(() => ({ decision: 'deny' as const, reason: GUARD_FAILED }))
 

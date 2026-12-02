@@ -27,7 +27,7 @@
 import type { WorkbenchShellParse as ShellParse, WorkbenchShellStatement as Statement } from '../../types'
 import type { FactGetter } from './destructive-scope'
 import { BUILTINS_KEY, GIT_SAFE_VERBS, cwdsAfter, dirKey, gitKey, isLinearLine } from './destructive-scope'
-import { nameOf, parseShell } from './shell'
+import { PRECOMMANDS, holdsGlob, movesFolder, nameOf, parseShell } from './shell'
 
 export const MAX_INPUT = 200_000
 
@@ -45,7 +45,7 @@ const GIT_VALUE_FLAGS: ReadonlySet<string> = new Set(['-C', '-c', '--git-dir', '
 // Commands that run a command they are given on this machine. Any suffix of
 // their words is read as a command.
 const RUNNERS: ReadonlySet<string> = new Set(['find', 'gfind', 'bfs', 'parallel', 'watch', 'su', 'eval', 'source', '.', 'chroot', 'script'])
-const UNREADABLE = /[*?[\]{}$`\uE000-\uE002]/
+const UNREADABLE = /[$`\uE000-\uE002]/
 
 type Git = { chdirs: string[]; gitDir?: string; workTree?: string; verb?: string; args: string[]; verbAt: number; aliases: Map<string, string | null> }
 
@@ -130,7 +130,7 @@ const inside = (path: string, vault: string): boolean => {
 
 // A path as written, made absolute, or undefined when the text does not say.
 function absolute(path: string, base: string | undefined, home: string | undefined): string | undefined {
-  if (path === '' || UNREADABLE.test(path)) return undefined
+  if (path === '' || UNREADABLE.test(path) || holdsGlob(path)) return undefined
   if (path === '~' || path.startsWith('~/')) return home === undefined ? undefined : home + path.slice(1)
   if (path.startsWith('~')) return undefined
   if (path.startsWith('/')) return path
@@ -236,12 +236,12 @@ export function vaultGitRefusal(line: string, parse: ShellParse, ctx: VaultConte
   const findings: Finding[] = []
   for (const s of parse.statements) {
     if (s.nameAt === -1) continue
-    if (s.name === 'cd' || s.name === 'pushd' || s.name === 'popd') {
+    if (movesFolder(s)) {
       cwds = cwdsAfter(s, cwds, isLinear, get, ctx.home)
       continue
     }
     if (s.name === 'git') findings.push(...gitFindings(s.args, cwds, ctx, get))
-    else if (RUNNERS.has(s.name)) findings.push(...runnerFindings(s, cwds, ctx, get))
+    else if (RUNNERS.has(s.name) || PRECOMMANDS.has(s.name)) findings.push(...runnerFindings(s, cwds, ctx, get))
   }
   const named = namesVault(parse, ctx)
   const sure = findings.find(f => f.target !== undefined)

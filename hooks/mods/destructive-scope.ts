@@ -53,7 +53,7 @@
 // Pure functions only: the engine follows `$` into no imported function.
 
 import type { WorkbenchShellParse as ShellParse, WorkbenchShellStatement as Statement } from '../../types'
-import { KEYWORDS, SHELLS, nameOf, parseShell } from './shell.ts'
+import { KEYWORDS, PRECOMMANDS, SHELLS, cdOperandsOf, globbingOf, holdsGlob, movesFolder, nameOf, parseShell } from './shell.ts'
 
 // ─── facts ───────────────────────────────────────────────────────────────────
 
@@ -142,11 +142,8 @@ const CLOSERS: ReadonlySet<string> = new Set(['}', 'fi', 'done', 'esac'])
 const CD_NAMES: ReadonlySet<string> = new Set(['cd', 'pushd', 'popd'])
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/
 
-// A character that means a word is not the path it spells: a glob, an
-// expansion, a substitution, an escape the reader kept as written, or the
-// reader's marks for an escape, a heredoc and an unquoted expansion.
-const UNREADABLE = /[*?[\]{}$`\\\uE000-\uE002]/
-const isReadable = (word: string): boolean => word !== '' && !UNREADABLE.test(word)
+const UNREADABLE = /[$`\\\uE000-\uE002]/
+const isReadable = (word: string): boolean => word !== '' && !UNREADABLE.test(word) && !holdsGlob(word)
 
 // Whether a line names a destructive command, in any case: evidence in a line
 // the reader could not read whole. Quotes and backslash-newlines are taken
@@ -192,6 +189,7 @@ const GIT_ENV_MOVES: ReadonlySet<string> = new Set([
 ])
 
 export const UNRESOLVED_ALIAS = 'a git alias this guard cannot expand'
+const GLOB_VERB = 'a git command word with a glob or zsh pattern character'
 const SHELL_ALIAS = 'a git alias that runs a destructive shell command'
 const SUBMODULE_FOREACH = 'git submodule foreach'
 const CHECKOUT_INDEX_PREFIX = 'git checkout-index --force --prefix'
@@ -278,7 +276,7 @@ const gitDir = (args: readonly string[], cwd: string | undefined): string | unde
 // answer it cannot get is a path, the side that discards work.
 function namesBranch(dir: string | undefined, name: string, guess: boolean, get: FactGetter): boolean {
   if (name === '-') return true
-  if (dir === undefined || /[$`*?[\\]/.test(name) || !isReadable(name)) return false
+  if (dir === undefined || name === '' || /[*?[\]{}$`\\\uE000-\uE002]/.test(name)) return false
   if (get(gitKey('commit', dir, name)) === 'yes') return true
   if (!guess) return false
   if (get(gitKey('remotes', dir, name)) !== '1') return false
@@ -478,6 +476,7 @@ function judgeVerb(verb: string, tail: readonly string[], args: readonly string[
 
 // The words an alias expands to, null for no alias, or UNRESOLVED_ALIAS.
 function aliasOf(args: readonly string[], cwd: string | undefined, name: string, aliases: ReadonlyMap<string, string | null>, get: FactGetter): string[] | null | string {
+  if (holdsGlob(name)) return GLOB_VERB
   if (!isReadable(name)) return UNRESOLVED_ALIAS
   let value: string | null
   if (aliases.has(name.toLowerCase())) value = aliases.get(name.toLowerCase()) ?? null
@@ -659,7 +658,8 @@ export function cwdsAfter(
   home: string | undefined,
 ): (string | undefined)[] {
   const name = s.name
-  const target = name === 'popd' ? undefined : s.args.find(a => !a.startsWith('-') || a === '-')
+  const operands = name === 'cd' || name === 'pushd' ? cdOperandsOf(s.args) : undefined
+  const target = operands?.length === 1 ? operands[0] : undefined
   const isExact = isLinear && s.isCertain && name !== 'popd' && s.words[s.nameAt] === name && s.source === 'line' && s.wrappers.every(w => w === 'command' || w === 'builtin')
   const next: (string | undefined)[] = []
   for (const cwd of cwds) {
@@ -795,6 +795,10 @@ function gitOutcomes(s: Statement, cwds: readonly (string | undefined)[], ctx: S
       })
       continue
     }
+    if (op === GLOB_VERB) {
+      outcomes.push({ kind: 'deny', reason: scopeDeny(`\`${op}\`: the shell expands it against the folder's files, so this guard cannot tell which git command runs`) })
+      continue
+    }
     const found = gitDirectory(expanded, cwd)
     if ('why' in found) {
       outcomes.push({ kind: 'deny', reason: scopeDeny(`\`${op}\`: this guard cannot tell which repository it acts on, because ${found.why}`) })
@@ -871,9 +875,13 @@ export function scopeVerdict(line: string, parse: ShellParse, ctx: ScopeContext,
       denies.push(scopeDeny(`the command name "${s.words[s.nameAt]}" holds a glob, a variable or a substitution, so it may be any program`))
       continue
     }
-    if (CD_NAMES.has(name)) {
+    if (movesFolder(s)) {
       cwds = cwdsAfter(s, cwds, isLinear, get, undefined)
       if (s.redirects.some(r => r.isReal) || s.source !== 'line') isSpoiled = true
+      continue
+    }
+    if (isSubject && PRECOMMANDS.has(name) && !(name === 'repeat' && s.args.length <= 2 && [undefined, 'do', '{'].includes(s.args[1]))) {
+      denies.push(scopeDeny(`\`${name}\` is a zsh precommand modifier, and this guard does not read the command it runs`))
       continue
     }
     if (FINDS.has(name) && s.args.includes('-delete')) {
@@ -938,6 +946,152 @@ export function scopeVerdict(line: string, parse: ShellParse, ctx: ScopeContext,
   if (denies.length > 0) return { kind: 'deny', reason: denies[0] as string }
   if (asks.length > 0) return { kind: 'ask', reason: asks.length === 1 ? (asks[0] as string) : `${asks[0]} (and ${asks.length - 1} more target${asks.length > 2 ? 's' : ''} outside the roots)` }
   return targets > 0 && !isSpoiled ? { kind: 'allow' } : { kind: 'none' }
+}
+
+const FILE_WRITERS: ReadonlySet<string> = new Set(['cp', 'mv', 'tee', 'touch', 'mkdir', 'ln', 'install', 'truncate', 'rsync', 'chmod', 'chown'])
+const SHELL_STATE: ReadonlySet<string> = new Set(['function', 'alias', 'unalias', 'setopt', 'unsetopt', 'emulate', 'hash', 'unhash', 'enable', 'disable', 'zmodload', 'autoload'])
+const SHELL_TABLE = /^(functions|aliases|galiases|saliases|options|nameddirs|builtins|commands|parameters)(\[|\+?=)/
+const IN_PLACE_EDITORS: ReadonlySet<string> = new Set(['sed', 'perl'])
+const SINKS: ReadonlySet<string> = new Set(['/dev/null', '/dev/stdout', '/dev/stderr'])
+
+const writtenPathOf = (raw: string, get: FactGetter): string | undefined => {
+  const dir = get(dirKey(raw))
+  if (dir !== null) return dir
+  const where = placed(raw, get)
+  if ('why' in where || where.isCapped || get(entryKey(where.path))?.startsWith('link') !== false) return undefined
+  return where.path
+}
+
+const URL_TEXT = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"']*/g
+const EMBEDDED_PATH = /(?:^|[\s=:"'(,>@])([/~][^\s"'`;|&<>(){},]*)/g
+const REMOTE = /^[^/=]+:/
+const URL_START = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//
+const LOOSE_SEPARATOR = /[/=:,;'"\s()]/
+
+export function targetsOf(args: readonly string[], isWriter: boolean): string[] | undefined {
+  const out: string[] = []
+  let isLiteral = false
+  for (const arg of args) {
+    if (!isLiteral && arg === '--') {
+      isLiteral = true
+      continue
+    }
+    const isOption = !isLiteral && arg.startsWith('-') && arg !== '-'
+    const value = isOption ? (arg.match(/^--[^=]*=(.*)$/)?.[1] ?? arg.match(/^-[A-Za-z0-9]+?([/~.].*)$/)?.[1]) : isLiteral ? undefined : arg.match(/^[A-Za-z_][A-Za-z0-9_]*=(.*)$/)?.[1]
+    if ([arg, value].some(word => word !== undefined && REMOTE.test(word) && !URL_START.test(word))) return undefined
+    const whole = !isOption && value === undefined && arg !== '-' && (isWriter || !/^[/~]/.test(arg)) ? arg : undefined
+    const loose = arg.split(LOOSE_SEPARATOR).filter(part => part === '..').length
+    if (loose > 0 && ![value, whole].some(word => word !== undefined && word.split('/').filter(part => part === '..').length === loose)) return undefined
+    if (value !== undefined) out.push(value)
+    if (whole !== undefined) out.push(whole)
+    if (!isWriter) out.push(...[...arg.replace(URL_TEXT, ' ').matchAll(EMBEDDED_PATH)].map(m => m[1] as string))
+  }
+  return out
+}
+
+const SED_SAFE: ReadonlySet<string> = new Set(['p', 'P', 'd', 'D', 'n', 'N', 'g', 'G', 'h', 'H', 'x', 'l', '=', 'q', 'Q', 'z', 'a', 'i', 'c', 'b', 't', 'T', ':', '#', 'F'])
+const SED_REGEX = String.raw`\/(?:\\.|[^/\\])*\/[IM]*`
+const SED_ADDRESS = new RegExp(String.raw`^(?:(?:\d+(?:~\d+)?|\$|${SED_REGEX})(?:\s*,\s*(?:\d+|\$|[+~]\d+|${SED_REGEX}))?\s*!?\s*)?`)
+
+const afterDelimited = (text: string): string | undefined => {
+  const delimiter = text[1]
+  if (delimiter === undefined || delimiter === '\\' || delimiter === '\n' || delimiter === ' ') return undefined
+  let count = 0
+  for (let i = 2; i < text.length; i++) {
+    if (text[i] === '\\') i++
+    else if (text[i] === delimiter && ++count === 2) return text.slice(i + 1)
+  }
+  return undefined
+}
+
+export function sedFilesOf(script: string): string[] | undefined {
+  const files: string[] = []
+  for (const part of script.split(/[;\n]/)) {
+    const rest = part.replace(/^[\s{}]+/, '').replace(SED_ADDRESS, '').replace(/^[\s{}]+/, '')
+    const command = rest[0]
+    if (command === undefined) continue
+    if ('wWrR'.includes(command)) {
+      const file = rest.slice(1).trim()
+      if (file === '') return undefined
+      files.push(file)
+    } else if (command === 's' || command === 'y') {
+      const after = afterDelimited(rest)
+      if (after === undefined) return undefined
+      const [, flags = '', tail = ''] = after.match(/^([gpiImM0-9]*)([\s\S]*)$/) ?? []
+      if (command === 'y' && flags !== '') return undefined
+      if (tail.startsWith('w') && tail.slice(1).trim() !== '') files.push(tail.slice(1).trim())
+      else if (tail.replace(/[\s}]/g, '') !== '') return undefined
+    } else if (!SED_SAFE.has(command)) return undefined
+  }
+  return files
+}
+
+export function sedTargetsOf(s: Statement): string[] | undefined {
+  const scripts: string[] = []
+  const operands: string[] = []
+  let isLiteral = false
+  for (let i = 0; i < s.args.length; i++) {
+    const arg = s.args[i] as string
+    if (isLiteral || !arg.startsWith('-') || arg === '-') operands.push(arg)
+    else if (arg === '--') isLiteral = true
+    else if (/^(-[nrsuzE]*i|--in-place(=|$)|--(posix|debug|sandbox|separate|unbuffered|null-data|follow-symlinks|regexp-extended|quiet|silent)$)/.test(arg)) continue
+    else if (/^--expression=/.test(arg)) scripts.push(arg.slice('--expression='.length))
+    else if (arg === '--expression' || /^-[nrsuzE]*e$/.test(arg)) {
+      const next = s.args[++i]
+      if (next === undefined) return undefined
+      scripts.push(next)
+    } else if (/^-[nrsuzE]*e./.test(arg)) scripts.push(arg.slice(arg.indexOf('e') + 1))
+    else if (!/^-[nrsuzE]+$/.test(arg)) return undefined
+  }
+  if (scripts.length === 0) {
+    const first = operands.shift()
+    if (first === undefined) return undefined
+    scripts.push(first)
+  }
+  if (operands.some(operand => REMOTE.test(operand))) return undefined
+  const files = scripts.map(sedFilesOf)
+  return files.some(found => found === undefined) ? undefined : [...files.flatMap(found => found ?? []), ...operands]
+}
+
+const EXPANDED = /[$`\uE000-\uE002]/
+const PATTERN = /[*?[\]{}\\^#~<>]/
+
+export function lineStaysIn(line: string, parse: ShellParse, ctx: ScopeContext, get: FactGetter): boolean {
+  if (parse.unknowns.length > 0 || parse.hasSubshell) return false
+  const isLinear = isLinearLine(line)
+  let cwds: (string | undefined)[] = [ctx.cwd]
+  const inRoots = (path: string | null | undefined): boolean => path !== null && path !== undefined && path !== '/' && (isRootItself(path, ctx.roots) || beneath(path, ctx.roots))
+  const cwdsIn = (): boolean => cwds.every(cwd => cwd !== undefined && inRoots(get(dirKey(cwd))))
+  const isIn = (target: string): boolean => {
+    if (target === '' || EXPANDED.test(target) || target.startsWith('~')) return false
+    const raws = target.startsWith('/') ? [target] : cwds.map(cwd => (cwd === undefined ? undefined : join(cwd, target)))
+    return raws.every(raw => raw !== undefined && inRoots(writtenPathOf(raw, get)))
+  }
+  for (const s of parse.statements) {
+    if (!s.isPlaced || s.source !== 'line' || s.heredocs.some(h => h.feedsShell) || changesDirectory(s)) return false
+    if (SHELL_STATE.has(s.name) || PRECOMMANDS.has(s.name) || (s.name === 'set' && s.args.some(arg => /^[-+]o/.test(arg))) || s.words.some(word => SHELL_TABLE.test(word))) return false
+    const hasRunner = RUNNERS.has(s.name) || s.wrappers.some(w => RUNNERS.has(w) || RUNNER_WRAPPERS.has(w) || INPUT_WRAPPERS.has(w))
+    if (s.nameAt >= 0 && (!isReadable(s.words[s.nameAt] ?? '') || hasRunner)) return false
+    if (!cwdsIn()) return false
+    const redirects = s.redirects.filter(r => r.isReal && !SINKS.has(r.target) && !((r.op === '>&' || r.op === '<&') && /^(\d+|-)$/.test(r.target)))
+    if (!redirects.every(r => isReadable(r.target) && isIn(r.target))) return false
+    const globbed = globbingOf(s)
+    const isPlain = (word: string, at: number): boolean => word !== '' && !EXPANDED.test(word) && !((globbed === undefined || globbed.includes(at)) && PATTERN.test(word))
+    const prefix = s.words.slice(0, s.nameAt < 0 ? s.words.length : s.nameAt)
+    if (!prefix.every(isPlain)) return false
+    const prefixTargets = targetsOf(prefix, false)
+    if (prefixTargets === undefined || !prefixTargets.every(isIn)) return false
+    if (movesFolder(s)) {
+      cwds = cwdsAfter(s, cwds, isLinear, get, undefined)
+      continue
+    }
+    if (s.nameAt < 0 || DELETE_VERBS.has(s.name)) continue
+    if (!s.args.every((arg, i) => isPlain(arg, s.nameAt + 1 + i))) return false
+    const isWriter = FILE_WRITERS.has(s.name) || (IN_PLACE_EDITORS.has(s.name) && s.args.some(arg => /^(-[A-Za-z]*i|--in-place)/.test(arg)))
+    const targets = s.name === 'sed' ? sedTargetsOf(s) : targetsOf(s.args, isWriter)
+    if (targets === undefined || !targets.every(isIn)) return false
+  }
+  return cwdsIn()
 }
 
 // Whether a line can reach a verdict at all, read with no fact: the gate in

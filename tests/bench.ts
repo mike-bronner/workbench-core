@@ -85,6 +85,8 @@ export type Bench = {
   // What the engine's own permission decision answers to tool.check, beneath
   // the module (default ask, as for a Bash call no rule allows).
   decision: 'allow' | 'ask' | 'deny'
+  beneath?: { reason?: string; rule?: string; hook?: string; setting?: string; plugin?: string }
+  checkOf?: (command: string) => { decision: 'allow' | 'ask' | 'deny'; reason?: string; rule?: string; hook?: string; setting?: string } | undefined
   clock: MockClock
   tools: { name: string; description: string; mcp: boolean }[] | null
   unlistable: Set<string>
@@ -151,7 +153,8 @@ export function bench(on: On, options: BenchOptions = {}): Bench {
   const dialogs = new Map<string, string>()
   on('tool.check', ($, e) => {
     if (e.tool_use_id !== undefined) dialogs.set(e.tool_use_id, JSON.stringify([e.tool, e.input]))
-    return { decision: b.decision }
+    const own = b.checkOf?.(String((e.input as { command?: unknown } | null)?.command))
+    return own ?? { decision: b.decision, ...b.beneath }
   })
   on('prompt.submit', ($, e) => ({ text: e.text }))
   on('turn.complete', ($, e) => ({ text: e.answer }))

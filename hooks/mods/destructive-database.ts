@@ -34,7 +34,7 @@
 import type { WorkbenchShellHeredoc as ShellHeredoc, WorkbenchShellParse as ShellParse, WorkbenchShellStatement as Statement } from '../../types'
 import type { FactGetter } from './destructive-scope.ts'
 import { cwdsAfter, isLinearLine } from './destructive-scope.ts'
-import { SHELLS, isFdZero, nameOf, parseShell } from './shell.ts'
+import { PRECOMMANDS, SHELLS, holdsGlob, isFdZero, movesFolder, nameOf, parseShell } from './shell.ts'
 
 export const MAX_INPUT = 200_000
 const MAX_DEPTH = 4
@@ -69,6 +69,7 @@ const VOLUME_FLAG = /^(--volumes?|-[A-Za-z]*v[A-Za-z]*)$/
 // read as a command.
 const RUNNERS: ReadonlySet<string> = new Set([
   'find', 'gfind', 'bfs', 'xargs', 'parallel', 'watch', 'timeout', 'gtimeout', 'flock', 'setsid', 'su', 'eval', 'source', '.', 'script', 'chroot', 'nohup',
+  ...PRECOMMANDS,
 ])
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/
 
@@ -284,7 +285,7 @@ function sqlFiles(words: readonly string[], s: Statement | undefined): string[] 
   return paths
 }
 
-const UNREADABLE = /[*?[\]{}$`\uE000-\uE002]/
+const UNREADABLE = /[$`\uE000-\uE002]/
 
 // A heredoc body as the client reads it: bash joins a backslash-newline in a
 // body whose delimiter was not quoted.
@@ -306,7 +307,7 @@ function findingOf(text: string, parse: ShellParse, start: readonly (string | un
   for (const s of parse.statements) {
     if (s.nameAt === -1) continue
     const words = s.words.slice(s.nameAt)
-    if (s.name === 'cd' || s.name === 'pushd' || s.name === 'popd') {
+    if (movesFolder(s)) {
       cds.push(s)
       continue
     }
@@ -356,7 +357,7 @@ function findingOf(text: string, parse: ShellParse, start: readonly (string | un
     for (const path of paths) {
       for (const base of cwds) {
         let full: string | undefined
-        if (UNREADABLE.test(path)) full = undefined
+        if (UNREADABLE.test(path) || holdsGlob(path)) full = undefined
         else if (path === '~' || path.startsWith('~/')) full = home === undefined ? undefined : home + path.slice(1)
         else if (path.startsWith('~')) full = undefined
         else if (path.startsWith('/')) full = path

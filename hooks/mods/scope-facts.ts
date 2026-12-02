@@ -1,7 +1,7 @@
 import type { WorkbenchShellParse as ShellParse } from '../../types'
 import { SQL_FILE_CAP } from './destructive-database.ts'
 import type { Fact, FactGetter, ScopeContext, ScopeVerdict } from './destructive-scope.ts'
-import { dirKey, getterOf, needsScope, scopeVerdict, stepOf } from './destructive-scope.ts'
+import { dirKey, getterOf, needsScope, scopeVerdict, stepOf, lineStaysIn } from './destructive-scope.ts'
 
 export type FactHost = {
   run: (argv: readonly string[]) => Promise<{ exitCode: number; stdout: string }>
@@ -86,30 +86,59 @@ export async function settled<T>(host: FactHost, judge: (get: FactGetter) => T):
   throw new Error('workbench guards: too many facts')
 }
 
-export async function scopeRootsOf(host: FactHost, sessionId: string, projectRoot: string): Promise<{ project: Fact; roots: string[]; fields: string[][] }> {
+export async function worktreeRootsOf(host: FactHost, project: Fact, home: string | undefined): Promise<string[]> {
+  if (project === null || project === '/' || home === undefined || !home.startsWith('/')) return []
+  const { exitCode, stdout } = await host.run(['git', '-C', project, 'worktree', 'list', '--porcelain', '-z'])
+  if (exitCode !== 0) return []
+  const listed = stdout.split('\0').flatMap(field => (field.startsWith('worktree /') ? [field.slice('worktree '.length)] : []))
+  if (listed.length < 2) return []
+  const reals = await Promise.all(listed.map(path => answerFact(host, dirKey(path))))
+  const base = await answerFact(host, dirKey(`${home}/Developer/worktrees/${project.split('/').at(-1)}`))
+  if (base === null || base === '/' || !reals.includes(project)) return []
+  return reals.filter((real): real is string => real !== null && real.startsWith(`${base}/`) && !real.slice(base.length + 1).includes('/'))
+}
+
+export async function scopeRootsOf(host: FactHost, sessionId: string, projectRoot: string, home?: string): Promise<{ project: Fact; roots: string[]; fields: string[][] }> {
   const { stdout } = await host.run(['bash', `${host.root}/hooks/lib/scope-facts.sh`, 'roots', sessionId])
   const fields = stdout
     .split('\n')
     .map(row => row.split('\t'))
     .filter(([, path]) => path?.startsWith('/'))
   const project = await answerFact(host, dirKey(projectRoot))
-  return { project, roots: fields.filter(([kind]) => kind === 'root').map(([, path]) => path as string), fields }
+  const worktrees = await worktreeRootsOf(host, project, home)
+  return { project, roots: [...fields.filter(([kind]) => kind === 'root').map(([, path]) => path as string), ...worktrees], fields }
 }
 
-export async function scopeOf(host: FactHost, line: string, parse: ShellParse, home: string | undefined, session: ScopeSession): Promise<ScopeVerdict> {
-  if (!needsScope(line, parse)) return { kind: 'none' }
+async function contextOf(host: FactHost, home: string | undefined, session: ScopeSession): Promise<ScopeContext> {
   const cwd = await session.cwd()
-  const bare: ScopeContext = { cwd, home, roots: [], tmp: undefined, markers: undefined }
-  const quick = stepOf(() => scopeVerdict(line, parse, bare, getterOf(new Map())))
-  if ('value' in quick) return quick.value
   const { sessionId, project: projectRoot } = await session.ids()
-  const { project, roots, fields } = await scopeRootsOf(host, sessionId, projectRoot)
-  const ctx: ScopeContext = {
+  const { project, roots, fields } = await scopeRootsOf(host, sessionId, projectRoot, home)
+  return {
     cwd,
     home,
     roots: [...new Set([...(project !== null && project !== '/' ? [project] : []), ...roots])],
     tmp: fields.find(([kind]) => kind === 'tmp')?.[1],
     markers: fields.find(([kind]) => kind === 'markers')?.[1],
   }
+}
+
+export type ScopeContextOnce = () => Promise<ScopeContext>
+
+export const contextOnce = (host: FactHost, home: string | undefined, session: ScopeSession): ScopeContextOnce => {
+  let built: Promise<ScopeContext> | undefined
+  return () => (built ??= contextOf(host, home, session))
+}
+
+export async function scopeOf(host: FactHost, line: string, parse: ShellParse, home: string | undefined, session: ScopeSession, context = contextOnce(host, home, session)): Promise<ScopeVerdict> {
+  if (!needsScope(line, parse)) return { kind: 'none' }
+  const bare: ScopeContext = { cwd: await session.cwd(), home, roots: [], tmp: undefined, markers: undefined }
+  const quick = stepOf(() => scopeVerdict(line, parse, bare, getterOf(new Map())))
+  if ('value' in quick) return quick.value
+  const ctx = await context()
   return settled(host, get => scopeVerdict(line, parse, ctx, get))
+}
+
+export async function lineInRoots(host: FactHost, line: string, parse: ShellParse, context: ScopeContextOnce): Promise<boolean> {
+  const ctx = await context()
+  return settled(host, get => lineStaysIn(line, parse, ctx, get))
 }

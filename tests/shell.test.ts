@@ -9,7 +9,7 @@ import type { On } from 'claude-code'
 
 import type { WorkbenchShellStatement } from '../types'
 import { commandsOf as commitCommandsOf } from '../hooks/mods/commit-approval'
-import { WRAPPERS, commandsOf, decodedOf, expandingOf, parseShell, shellScriptOf } from '../hooks/mods/shell'
+import { WRAPPERS, cdOperandsOf, commandsOf, decodedOf, expandingOf, globbingOf, holdsGlob, isDirectoryAlias, movesFolder, parseShell, shellScriptOf } from '../hooks/mods/shell'
 import { bench, caller, start } from './bench'
 import { CAUGHT, LET_THROUGH, OVER_COUNTED } from './commit-corpus'
 import { commandsOf as oracleCommandsOf } from './oracle/commit-approval-77bb2f3'
@@ -124,6 +124,15 @@ describe('AC2: each statement\'s name and arguments, with its prefix stripped', 
     expect(only('env -i')).toMatchObject({ name: 'env', args: ['-i'] })
   })
 
+  test('a zsh = expansion in an assignment value is an expansion, and one inside an argument is text', () => {
+    expect(parseShell('A==ls cargo build').unknowns).toEqual(['expansion'])
+    expect(parseShell('export A==ls').unknowns).toEqual(['expansion'])
+    expect(parseShell('local -x A==ls').unknowns).toEqual(['expansion'])
+    expect(parseShell('typeset A==ls').unknowns).toEqual(['expansion'])
+    expect(parseShell('A=ls cargo build').unknowns).toEqual([])
+    expect(parseShell('echo of==ls --o==ls').unknowns).toEqual([])
+  })
+
   test('keywords stand before the name, and a statement of keywords alone is left out', () => {
     expect(named('if git push; then rm x; else rm y; fi')).toEqual([
       { name: 'git', args: ['push'] },
@@ -218,6 +227,10 @@ describe('AC2: each statement\'s name and arguments, with its prefix stripped', 
     expect(certain('for x in y; do a; done')).toEqual([false, false])
     expect(certain('f() { a; }; b')).toEqual([false, false, false])
     expect(certain('a &&\nb')).toEqual([true, false])
+    expect(certain('a; coproc b; c')).toEqual([true, false, false])
+    expect(certain('a; coproc { b; c; }; d')).toEqual([true, false, false, false])
+    expect(certain('a; coproc {\nb\n}\nc')).toEqual([true, false, false])
+    expect(certain('echo coproc; c')).toEqual([true, true])
   })
 
   test('a nested statement takes the certainty of the one that holds it', () => {
@@ -239,6 +252,12 @@ describe('AC2: each statement\'s name and arguments, with its prefix stripped', 
       { op: '<<<', fd: '', target: 'word', isReal: true },
     ])
     expect(only('2>/dev/null git push > "a b"')).toMatchObject({ name: 'git', args: ['push'], redirects: [{ target: '/dev/null' }, { target: 'a b' }] })
+  })
+
+  test('a zsh clobber redirect reads as its bash twin, with its real target', () => {
+    expect(only('cmd >!a >>!b &>!c &>>!d >&!e 2>!f >>|g &>|h &>>|i >&|j >! ../k').redirects.map(r => [r.op, r.fd, r.target])).toEqual([
+      ['>|', '', 'a'], ['>>', '', 'b'], ['&>', '', 'c'], ['&>>', '', 'd'], ['&>', '', 'e'], ['>|', '2', 'f'], ['>>', '', 'g'], ['&>', '', 'h'], ['&>>', '', 'i'], ['&>', '', 'j'], ['>|', '', '../k'],
+    ])
   })
 
   // workbench-dev-team's commit guard reads these, so no spelling may be
@@ -1089,6 +1108,42 @@ describe('expandingOf: which words of a statement the shell expands', () => {
     expect(decoded('echo a\\\nb')).toEqual([])
     expect(decoded("A=\\x echo $'\\x41'")).toEqual([0, 2])
     expect(decodedOf({ ...(parseShell('echo x').statements[0] as WorkbenchShellStatement) })).toBeUndefined()
+  })
+
+  test('globbingOf marks a word with an unquoted glob, brace or zsh pattern character, and nothing else', () => {
+    const globbing = (line: string, at = 0) => globbingOf(parseShell(line).statements[at] as WorkbenchShellStatement)
+    expect(globbing("ls *.txt 'a*b' \"c?d\" e\\*f {a,b} x^y HEAD~1 ab#c 'p<q' r")).toEqual([1, 5, 6, 7, 8])
+    expect(globbing('cat < *.txt > out')).toEqual([])
+    expect(globbing('echo a; ls *.c', 1)).toEqual([1])
+    expect(globbingOf({ ...(parseShell('ls *').statements[0] as WorkbenchShellStatement) })).toBeUndefined()
+  })
+
+  test('holdsGlob finds every glob mark but a leading ~, which is a home folder', () => {
+    const words = ['~', '~/x', '~other/x', 'a~b', 'x^y', 'a#b', '*.txt', '{a,b}', 'p<q', 'plain/path']
+    expect(words.map(holdsGlob)).toEqual([false, false, false, true, true, true, true, true, true, false])
+  })
+
+  test('isDirectoryAlias names the oh-my-zsh aliases that run cd - and cd -N', () => {
+    expect(['-', '1', '9', '12', 'cd', '-1', 'a1', ''].map(isDirectoryAlias)).toEqual([true, true, true, true, false, false, false, false])
+  })
+
+  test('cdOperandsOf stops reading options at the first operand or --, and leaves an unknown option or a stack entry unread', () => {
+    const cases: [string[], string[] | undefined][] = [
+      [['/x'], ['/x']], [['-P', '/x'], ['/x']], [['-qL', '/x'], ['/x']], [['--', '-x'], ['-x']], [['-'], ['-']], [[], []],
+      [['/repo', '-x'], ['/repo', '-x']], [['/repo', '-/../..'], ['/repo', '-/../..']], [['-x', '/x'], undefined], [['-1'], undefined], [['+2'], undefined],
+    ]
+    expect(cases.map(([args]) => cdOperandsOf(args))).toEqual(cases.map(([, operands]) => operands))
+  })
+
+  test('a { after a closed [[ ]] opens a group, and the statements after a repeat head are not certain', () => {
+    const shape = (line: string) => parseShell(line).statements.map(s => [s.name, s.args, s.isCertain])
+    expect(shape('if [[ -d a ]] { cd a }; rm -f x')).toEqual([['[[', ['-d', 'a', ']]'], true], ['cd', ['a', '}'], false], ['rm', ['-f', 'x'], false]])
+    expect(shape('repeat 0 do\ncd /x\ndone\nrm -f y')).toEqual([['repeat', ['0', 'do'], true], ['cd', ['/x'], false], ['rm', ['-f', 'y'], false]])
+  })
+
+  test('movesFolder finds cd, pushd, popd, a cd alias, and a cd behind a zsh precommand modifier', () => {
+    const lines = ['cd /x', 'pushd /x', 'popd', '-', '3', 'noglob cd /x', 'repeat 2 cd ..', 'nocorrect pushd /x', 'noglob touch x', 'echo cd', 'touch x']
+    expect(lines.map(line => movesFolder(only(line)))).toEqual([true, true, true, true, true, true, true, true, false, false, false])
   })
 
   test('a statement the reader did not make has no marks', () => {

@@ -241,6 +241,12 @@ describe('AC1: a main-session commit runs with no question, a push that is no or
     }
   })
 
+  test("zsh's two-operand cd and pushd, the cd - and cd -N aliases, and a cd behind noglob move to an unknown folder", () => {
+    for (const line of ['cd ./a ./b; git commit -m x', 'pushd ./a ./b; git commit -m x', '-; git commit -m x', '1; git commit -m x', 'cd ./a; -; git commit -m x', 'noglob cd ./a; git commit -m x', 'cd ./a -x; git commit -m x', 'cd ./a -/../..; git commit -m x', 'pushd ./a -x; git commit -m x', 'cd -1; git commit -m x', 'cd +2; git commit -m x']) {
+      expect([line, readLine(line).dir]).toEqual([line, null])
+    }
+  })
+
   test('a cd before the first && or || is followed, and one after it is not', () => {
     expect(readLine('cd ./sub && git commit -m x').dir).toEqual(['./sub'])
     expect(readLine('cd /a; cd ./b || exit 1; git commit -m x').dir).toEqual(['/a', './b'])

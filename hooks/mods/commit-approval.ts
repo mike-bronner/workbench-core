@@ -1724,7 +1724,7 @@ const isPlainPrMerge = (args: readonly string[]): boolean =>
 
 const callOf = (st: ShellStatement): RequestedCall | undefined => {
   const isPlain =
-    st.depth === 0 && st.nameAt === 0 && st.isPlaced && st.escaped.length === 0 && st.redirects.length === 0 && st.heredocs.length === 0 && !st.words.some(isExpanded)
+    st.depth === 0 && st.nameAt === 0 && st.isPlaced && st.escaped.length === 0 && st.redirects.every(r => !r.isReal) && st.heredocs.length === 0 && !st.words.some(isExpanded)
   if (!isPlain) return undefined
   if (st.name === 'gh') {
     const [group, verb] = st.args

@@ -517,6 +517,22 @@ describe('the commit guard in the hooks module: each lane reaches it', () => {
     expect(await refusalOf($, b, "sed -n '/git push/p' t.ts", 'a1')).toBeUndefined()
   })
 
+  test('a sub-agent commits plainly when the quoted message holds >!, > or an apostrophe, and is still refused a real redirect or another form', async ($, on) => {
+    const b = bench(on)
+    await $.session.start(start())
+    await $.prompt.submit({ text: 'delegate it', wait: false, origin: PERSON })
+    const reported =
+      'git commit -m "test: ✅ Expect zsh\'s >! refusal to name its target outside scratch." -m "workbench-core 0.71.0 reads >! as a clobber redirect with the next word as its target, so the review guard now places the path and refuses it as outside the scratch roots, not as unresolved."'
+    expect(await refusalOf($, b, reported, 'a1')).toBeUndefined()
+    expect(await refusalOf($, b, 'git commit -m "fix: 🐛 Read a > b as text."', 'a1')).toBeUndefined()
+    expect(await refusalOf($, b, 'git commit -m "fix: 🐛 Read zsh\'s quote as text."', 'a1')).toBeUndefined()
+    expect(await refusalOf($, b, "git commit -m 'fix: 🐛 Read a >! b as text.'", 'a1')).toBeUndefined()
+    expect(await refusalOf($, b, 'git commit -m "fix: 🐛 Fix x." > /repo/out.txt', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
+    expect(await refusalOf($, b, 'git commit -m "fix: 🐛 Fix x." >! /repo/out.txt', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
+    expect(await refusalOf($, b, 'git commit -m "fix: 🐛 Fix x." 2>/dev/null', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
+    expect(await refusalOf($, b, 'git commit --no-verify -m "fix: 🐛 Read a >! b as text."', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
+  })
+
   test('a forced push is refused in Mike\'s session, even under his typed push', async ($, on) => {
     const b = bench(on)
     await $.session.start(start())

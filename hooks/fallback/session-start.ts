@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 
 import { transcriptFileOf } from '../mods/fallback.ts'
-import { meetingsDir } from './meetings.ts'
+import { meetingWatchPaths, meetingsDir } from './meetings.ts'
 import { activeSession, emit, hookInput, rulesContext } from './seated.ts'
 
 const startedAt = Date.now()
@@ -19,5 +19,5 @@ if (sessionId !== undefined) {
     spawn(process.execPath, [`${root}/hooks/fallback/deferred.ts`, sessionId, input.source, String(startedAt)], { detached: true, stdio: 'ignore' }).unref()
   }
   const meetings = meetingsDir(process.env)
-  emit('SessionStart', rulesContext(process.env), meetings === undefined ? [] : [meetings])
+  emit('SessionStart', rulesContext(process.env), meetings === undefined ? [] : meetingWatchPaths(meetings))
 }

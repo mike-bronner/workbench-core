@@ -359,6 +359,7 @@ declare module 'claude-code' {
       startedAt: number
       // The mtime of the warmup notices file last shown, in ms.
       noticesMtime: number
+      deferredStart: { payload: string; hasMeetings: boolean } | null
       // Orchestrator mode for this session. Unset until session.start seeds it.
       orchestratorOn: boolean
       // The session id the delegation reminder was shown for, or '' before it

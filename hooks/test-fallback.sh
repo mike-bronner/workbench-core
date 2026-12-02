@@ -237,7 +237,11 @@ watched() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>proc
 fresh_home
 mkdir -p "$MEET"
 : > "$FV_SERVE"
-check "node F8: SessionStart returns the meetings folder to watch, as the mod does" "$(run session-start "$(start_payload clear)" | watched)" "$MEET"
+check "node F8: an empty meetings folder has SessionStart watch its index alone, as the mod does" "$(run session-start "$(start_payload clear)" | watched)" "$MEET/index.json"
+mkdir -p "$MEET/m2" "$MEET/m1/tracks"
+: > "$MEET/notes.txt"
+ln -s "$SANDBOX/home" "$MEET/elsewhere"
+check "node F8: SessionStart watches the index and each meeting's session file, never a link or the recordings, as the mod does" "$(run session-start "$(start_payload clear)" | watched)" "$MEET/index.json,$MEET/m1/session.json,$MEET/m2/session.json"
 changed "$MEET/m1.json"
 changed "$MEET/m2.json"
 wait_for "$SANDBOX/meetings.log"

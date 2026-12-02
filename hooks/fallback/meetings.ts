@@ -1,6 +1,6 @@
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 
-import { FV_SERVE, meetingsDirOf } from '../mods/meetings.ts'
+import { FV_SERVE, meetingsDirOf, watchPathsOf } from '../mods/meetings.ts'
 import type { Env } from './gate.ts'
 
 export function meetingsDir(env: Env): string | undefined {
@@ -10,5 +10,13 @@ export function meetingsDir(env: Env): string | undefined {
     return statSync(dir).isDirectory() ? dir : undefined
   } catch {
     return undefined
+  }
+}
+
+export function meetingWatchPaths(dir: string): string[] {
+  try {
+    return watchPathsOf(dir, readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name))
+  } catch {
+    return watchPathsOf(dir, [])
   }
 }

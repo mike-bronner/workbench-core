@@ -1040,12 +1040,12 @@ When FluidVoice finishes recording a meeting, a note for it lands in the vault's
 
 **The trigger.** FluidVoice's read-only CLI, `fv-serve`, has no event for a finished meeting. So the [hooks module](#the-hooks-module) watches FluidVoice's Meetings folder (`~/Library/Application Support/FluidVoice/Meetings`):
 
-- Its `classic.SessionStart` hook returns the folder in `watchPaths`.
+- Its `classic.SessionStart` hook returns, in `watchPaths`, the folder's `index.json` and the `session.json` of each meeting folder in it. It never returns the folder itself. The recordings under it run to gigabytes, and a watch on the whole folder stalled Claude Code's start for 7 to 9 seconds, which held an SDK session's `initialize` answer until Claude Code's limit of about 10 seconds.
 - Its `classic.FileChanged` hook treats any add, change or unlink under the folder as a doorbell. It waits 10 seconds, so a burst of writes rings once, and then runs `scripts/meeting-notes.sh`.
 - At a `startup` or `resume`, the same script runs once as a catch-up, so a meeting recorded while no session was open lands at the next start.
 - Where the module's hooks are skipped, the SessionStart and FileChanged fallbacks in `hooks/fallback/` do the same three things ([When the module's hooks are skipped](#when-the-modules-hooks-are-skipped)).
 
-A change only rings the doorbell. The script never reads the folder, so its layout and its half-written files do not matter. It asks `fv-serve` which meetings are finished.
+A change only rings the doorbell. The script never reads the folder, so its half-written files do not matter. The watch relies on FluidVoice rewriting `index.json` or a meeting's `session.json` as a meeting changes, and a meeting it misses lands at the next start's catch-up. It asks `fv-serve` which meetings are finished.
 
 **The script** (`scripts/meeting-notes.sh`) does nothing and prints only `result=absent` or `result=no-access` when `fv-serve` is missing or `status --json` does not answer `"access": true`. Otherwise it:
 
@@ -1256,7 +1256,7 @@ Three more command hooks cover the rest:
 
 - `hooks/fallback/stop.ts` blocks a Stop once per turn with the module's `REPROMPT_REASON` when the reply asks a question in prose. It uses the deterministic reading (`proseOf`, `hasCandidate`, `endsOnQuestion`), because the classifier exists only inside the engine. It acts only in an attended main session: an interactive entrypoint in `CLAUDE_CODE_ENTRYPOINT` (not `sdk-*`, not `claude-code-github-action`, not unset), no `CLAUDE_CODE_AGENT`, and no pipeline flag. It skips a sub-agent's Stop, a Stop with `stop_hook_active`, and a turn whose prompt is a scheduled fire. The turn is the last typed prompt in the transcript, and `~/.claude-workbench/fallback-reprompted/<session-id>` records the turn it blocked, so it blocks once per turn. With no readable transcript it blocks nothing.
 - `hooks/fallback/pre-tool-use.ts` runs only for `Bash`, the one tool the destructive-scope check reads. It runs the module's own check from `hooks/mods/scope-facts.ts`, with the same `scope-facts.sh` reader that `register.ts` uses. It answers `ask` where the module's `tool.check` asks, `deny` where it denies or where nobody can answer the prompt, and nothing for any other call. It never answers `allow`. If the check fails, or runs past its 20-second deadline, it denies with the guards' failure text. The hook's timeout in `hooks.json` is 30 seconds, so a slow check is denied, never let through by a timeout.
-- `hooks/fallback/file-changed.ts` rings the meetings doorbell for a change inside the meetings folder: after 10 seconds it runs `scripts/meeting-notes.sh` once, however many changes came in that time. A file outside the folder does nothing. The SessionStart fallback returns the folder in `watchPaths`, as the module's `classic.SessionStart` does, when `fv-serve` and the folder are there.
+- `hooks/fallback/file-changed.ts` rings the meetings doorbell for a change inside the meetings folder: after 10 seconds it runs `scripts/meeting-notes.sh` once, however many changes came in that time. A file outside the folder does nothing. The SessionStart fallback returns the same `index.json` and `session.json` files in `watchPaths`, as the module's `classic.SessionStart` does, when `fv-serve` and the folder are there.
 
 The PreToolUse and Stop fallbacks check the marker in `hooks/fallback/gate.ts` before they load the guard or question modules. A session where the module ran therefore pays one Node start per Bash call and per Stop, about 70 ms each, and nothing more.
 

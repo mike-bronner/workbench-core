@@ -2,12 +2,13 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { DOORBELL_MS, FV_SERVE, meetingIdOf, meetingWriterPathRefusal, meetingWriterRefusal, meetingsDirOf } from '../hooks/mods/meetings'
+import { DOORBELL_MS, FV_SERVE, meetingIdOf, meetingWriterPathRefusal, meetingWriterRefusal, meetingsDirOf, watchPathsOf } from '../hooks/mods/meetings'
 import { parseShell } from '../hooks/mods/shell'
 import type { Bench } from './bench'
 import { HOME, SID, START, bench, caller, start } from './bench'
 
 const MEETINGS = meetingsDirOf(HOME)
+const INDEX = `${MEETINGS}/index.json`
 const SCRIPT = 'meeting-notes.sh'
 const FV = `'${FV_SERVE}'`
 const TOOL = 'mcp__plugin_workbench-core_memory__'
@@ -52,10 +53,44 @@ const changed = ($: Engine, file_path: string, event: 'add' | 'change' | 'unlink
 const asked = (b: Bench): boolean => b.inputs.some(input => input.tool === 'AskUserQuestion')
 
 describe('AC1: a change in the Meetings folder rings the doorbell', () => {
-  test('session start watches the Meetings folder', async ($, on) => {
+  test("session start watches the index and each meeting's session file, never the recordings beneath them", async ($, on) => {
     const b = world(on)
+    b.files.set(`${MEETINGS}/index.json`, '{}')
+    b.dirs.add(`${MEETINGS}/m2`)
+    b.dirs.add(`${MEETINGS}/m1`)
+    b.dirs.add(`${MEETINGS}/m1/tracks`)
+    b.files.set(`${MEETINGS}/m1/tracks/audio.m4a`, '')
+    b.files.set(`${MEETINGS}/notes.txt`, '')
+    b.links.add(`${MEETINGS}/elsewhere`)
     const result = await opened($, b)
-    expect(result.watchPaths).toEqual([MEETINGS])
+    expect(result.watchPaths).toEqual([INDEX, `${MEETINGS}/m1/session.json`, `${MEETINGS}/m2/session.json`])
+  })
+
+  test('a folder with no meetings watches the index alone', async ($, on) => {
+    const empty = world(on)
+    expect((await opened($, empty)).watchPaths).toEqual([INDEX])
+  })
+
+  test('a Meetings folder that cannot be listed still watches the index', async ($, on) => {
+    const b = world(on)
+    b.dirs.add(`${MEETINGS}/m1`)
+    b.unlistable.add(MEETINGS)
+    expect((await opened($, b)).watchPaths).toEqual([INDEX])
+  })
+
+  test("a change to a meeting's session file runs the check", async ($, on) => {
+    const b = world(on)
+    b.dirs.add(`${MEETINGS}/m1`)
+    await opened($, b)
+    const before = scriptRuns(b)
+    await changed($, `${MEETINGS}/m1/session.json`, 'change')
+    await b.clock.advance(DOORBELL_MS)
+    expect(scriptRuns(b)).toBe(before + 1)
+  })
+
+  test('the watch list sorts the meeting folders and always leads with the index', () => {
+    expect(watchPathsOf('/m', ['b', 'a'])).toEqual(['/m/index.json', '/m/a/session.json', '/m/b/session.json'])
+    expect(watchPathsOf('/m', [])).toEqual(['/m/index.json'])
   })
 
   test('a change runs the check once, after the doorbell wait, with no prompt and no toast', async ($, on) => {
@@ -131,7 +166,7 @@ describe('AC2: session start catches up', () => {
     test(`a ${source} keeps the watch and runs no check`, async ($, on) => {
       const b = world(on)
       const result = await opened($, b, source)
-      expect(result.watchPaths).toEqual([MEETINGS])
+      expect(result.watchPaths).toEqual([INDEX])
       expect(scriptRuns(b)).toBe(0)
     })
   }

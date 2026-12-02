@@ -9,6 +9,8 @@ export const meetingsDirOf = (home: string): string => `${home}/Library/Applicat
 
 export const isInside = (path: string, dir: string): boolean => path === dir || path.startsWith(`${dir}/`)
 
+export const watchPathsOf = (dir: string, folders: readonly string[]): string[] => [`${dir}/index.json`, ...[...folders].sort().map(folder => `${dir}/${folder}/session.json`)]
+
 const MEET_READS: ReadonlySet<string> = new Set(['list', 'show', 'summary', 'search'])
 
 const WRITER_HEAD = 'Meeting-writer guard (workbench-core): '

@@ -323,6 +323,7 @@ import {
   meetingWriterRefusal,
   meetingsDirOf,
   overwriteRefusal,
+  watchPathsOf,
 } from './mods/meetings'
 import type { ModHook } from './mods/fallback'
 import { markerOf, transcriptFileOf } from './mods/fallback'
@@ -381,6 +382,7 @@ const ORCHESTRATOR_ON = { plugin: 'workbench-core', key: 'orchestratorOn' } as c
 const MEMORY_HEALTH = { plugin: 'workbench-core', key: 'memoryHealth' } as const
 const STARTED_AT = { plugin: 'workbench-core', key: 'startedAt' } as const
 const NOTICES_MTIME = { plugin: 'workbench-core', key: 'noticesMtime' } as const
+const DEFERRED_START = { plugin: 'workbench-core', key: 'deferredStart' } as const
 
 // The one pane: /memory-status and /notices each fill it.
 const PANE = 'workbench-core'
@@ -406,11 +408,8 @@ const NOTICES_LATE_MS = 20_000
 // session's, so it is not shown here.
 const NOTICES_WINDOW_MS = 120_000
 const PROBE_EVERY_MS = 60_000
-// The warmup's deferred half starts as soon as the SessionStart hooks are done,
-// and may take this long: a few detached spawns and a scan of the plugins.
-// session-warmup.sh's DEFERRED_TIMEOUT_S states the same figure: a deferred
-// run older than it is taken as dead.
 const DEFERRED_MS = 0
+const START_LIMIT_MS = 15_000
 const DEFERRED_TIMEOUT_MS = 120_000
 
 // Whether a finished reply leaves a question for Mike in prose. A classifier
@@ -1381,6 +1380,11 @@ async function meetingsDir($: EngineInterface): Promise<string | undefined> {
   return entry?.kind === 'dir' ? dir : undefined
 }
 
+async function meetingWatchPaths($: EngineInterface, dir: string): Promise<string[]> {
+  const entries = await $.fs.list(dir).catch(() => [])
+  return watchPathsOf(dir, entries.filter(entry => entry.kind === 'dir').map(entry => entry.name))
+}
+
 let isMeetingRunning = false
 let isMeetingDue = false
 let isDoorbellSet = false
@@ -1436,6 +1440,17 @@ async function meetingWriterVaultRefusal($: EngineInterface, call: VaultCall, to
 // pending-summary drain and the Chat-skill scan. Its output reaches nobody.
 async function deferredWarmup($: EngineInterface, payload: string): Promise<void> {
   await $.process.run(['bash', `${$.plugin.root}/hooks/session-warmup.sh`, '--deferred'], { stdin: payload, timeoutMs: DEFERRED_TIMEOUT_MS })
+}
+
+async function startDeferred($: EngineInterface, isAttended: () => boolean | undefined): Promise<void> {
+  const { value: pending, version } = await $.state.get(DEFERRED_START)
+  if (!pending) return
+  const { isSet } = await $.state.set(DEFERRED_START, null, { ifVersion: version })
+  if (!isSet) return
+  void deferredWarmup($, pending.payload)
+    .then(() => (isAttended() === true ? deliverNotices($) : undefined))
+    .catch(() => undefined)
+  if (pending.hasMeetings) void meetingNotes($).catch(() => undefined)
 }
 
 // /process-pending-summaries: the script's outcome, reported in a toast. It
@@ -2310,6 +2325,7 @@ export const register: Register = on => {
   let sessionAttended: boolean | undefined
   // CLAUDE_CODE_AGENT, read at session start: a top-level --agent run's name.
   let agentName: string | undefined
+  let isStartSettled = false
 
   on('engine.create', async ($, e, next) => {
     const built = await next(e)
@@ -2372,39 +2388,44 @@ export const register: Register = on => {
   )
 
   on('session.start', async ($, e, next) => {
-    sectionsMemo = undefined
-    toolDescriptions = undefined
-    agentName = await $.env.get('CLAUDE_CODE_AGENT')
-    const isDesktop = isDesktopSession({
-      entrypoint: await $.env.get('CLAUDE_CODE_ENTRYPOINT'),
-      childSession: await $.env.get('CLAUDE_CODE_CHILD_SESSION'),
-      sessionKind: await $.env.get('CLAUDE_CODE_SESSION_KIND'),
-      scheduledRun: await $.env.get('CLAUDE_CODE_HOST_SCHEDULED_RUN'),
-    })
-    sessionAttended = isAttendedSession(e.isInteractive || isDesktop, agentName, await $.env.get('WORKBENCH_DEV_TEAM_PIPELINE'))
-    const { value: startedAt } = await $.state.get(STARTED_AT)
-    if (startedAt === undefined) await $.state.set(STARTED_AT, await $.clock.now())
-    for (const command of COMMANDS) await $.command.register(command)
-    // A reload keeps $.state, so the line is drawn again from it.
-    await orchestratorOn($).catch(() => undefined)
-    await drawStatus($)
-    const repaired = await repairFalseBare($, await $.session.cwd()).catch(() => undefined)
-    await pinRemotes($, await $.session.cwd()).catch(() => undefined)
-    // Nobody reads a status line or a toast in an unattended run.
-    if (sessionAttended) {
-      if (repaired !== undefined) $.clock.after(SETTLE_MS, () => $.ui.toast(repairedNotice(repaired), { timeoutMs: 10_000 }))
-      // Each read is caught on its own, so one that fails stops neither.
-      $.clock.after(SETTLE_MS, () => {
-        void probeMemory($).catch(() => undefined)
-        void deliverNotices($).catch(() => undefined)
+    try {
+      sectionsMemo = undefined
+      toolDescriptions = undefined
+      agentName = await $.env.get('CLAUDE_CODE_AGENT')
+      const isDesktop = isDesktopSession({
+        entrypoint: await $.env.get('CLAUDE_CODE_ENTRYPOINT'),
+        childSession: await $.env.get('CLAUDE_CODE_CHILD_SESSION'),
+        sessionKind: await $.env.get('CLAUDE_CODE_SESSION_KIND'),
+        scheduledRun: await $.env.get('CLAUDE_CODE_HOST_SCHEDULED_RUN'),
       })
-      $.clock.after(NOTICES_LATE_MS, () => void deliverNotices($).catch(() => undefined))
-      $.clock.every(PROBE_EVERY_MS, () => {
-        void probeMemory($).catch(() => undefined)
-        void deliverNotices($).catch(() => undefined)
-      })
+      sessionAttended = isAttendedSession(e.isInteractive || isDesktop, agentName, await $.env.get('WORKBENCH_DEV_TEAM_PIPELINE'))
+      const { value: startedAt } = await $.state.get(STARTED_AT)
+      if (startedAt === undefined) await $.state.set(STARTED_AT, await $.clock.now())
+      for (const command of COMMANDS) await $.command.register(command)
+      // A reload keeps $.state, so the line is drawn again from it.
+      await orchestratorOn($).catch(() => undefined)
+      await drawStatus($)
+      const repaired = await repairFalseBare($, await $.session.cwd()).catch(() => undefined)
+      await pinRemotes($, await $.session.cwd()).catch(() => undefined)
+      // Nobody reads a status line or a toast in an unattended run.
+      if (sessionAttended) {
+        if (repaired !== undefined) $.clock.after(SETTLE_MS, () => $.ui.toast(repairedNotice(repaired), { timeoutMs: 10_000 }))
+        // Each read is caught on its own, so one that fails stops neither.
+        $.clock.after(SETTLE_MS, () => {
+          void probeMemory($).catch(() => undefined)
+          void deliverNotices($).catch(() => undefined)
+        })
+        $.clock.after(NOTICES_LATE_MS, () => void deliverNotices($).catch(() => undefined))
+        $.clock.every(PROBE_EVERY_MS, () => {
+          void probeMemory($).catch(() => undefined)
+          void deliverNotices($).catch(() => undefined)
+        })
+      }
+      return await next(e)
+    } finally {
+      isStartSettled = true
+      $.clock.after(DEFERRED_MS, () => void startDeferred($, () => sessionAttended).catch(() => undefined))
     }
-    return next(e)
   })
 
   // The SessionStart settings hooks run beneath this one, so once next(e) is
@@ -2423,15 +2444,10 @@ export const register: Register = on => {
     const result = leftovers === undefined ? beneath : { ...beneath, additionalContext: [...(beneath.additionalContext ?? []), leftovers] }
     const meetings = await meetingsDir($).catch(() => undefined)
     if (e.source === 'startup' || e.source === 'resume') {
-      const payload = JSON.stringify({ source: e.source, session_id: e.session_id })
-      $.clock.after(DEFERRED_MS, () => {
-        void deferredWarmup($, payload)
-          .then(() => (sessionAttended === true ? deliverNotices($) : undefined))
-          .catch(() => undefined)
-      })
-      if (meetings !== undefined) $.clock.after(DEFERRED_MS, () => void meetingNotes($).catch(() => undefined))
+      await $.state.set(DEFERRED_START, { payload: JSON.stringify({ source: e.source, session_id: e.session_id }), hasMeetings: meetings !== undefined })
+      $.clock.after(isStartSettled ? DEFERRED_MS : START_LIMIT_MS, () => void startDeferred($, () => sessionAttended).catch(() => undefined))
     }
-    return meetings === undefined ? result : { ...result, watchPaths: [...(result.watchPaths ?? []), meetings] }
+    return meetings === undefined ? result : { ...result, watchPaths: [...(result.watchPaths ?? []), ...(await meetingWatchPaths($, meetings))] }
   })
 
   on('classic.FileChanged', async ($, e, next) => {

@@ -4,6 +4,7 @@ declare module 'node:fs' {
   export function writeFileSync(path: string, text: string): void
   export function mkdirSync(path: string, options: { recursive: true }): void
   export function statSync(path: string): { mtimeMs: number; isFile(): boolean; isDirectory(): boolean }
+  export function readdirSync(path: string, options: { withFileTypes: true }): { name: string; isDirectory(): boolean }[]
   export function rmSync(path: string, options: { force: true }): void
 }
 

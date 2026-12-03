@@ -1188,6 +1188,46 @@ describe('AC3: a Stop blocks once per turn while a unit this session recorded ha
     expect(block).not.toContain('worktree')
   })
 
+  test('a unit whose own recorded tree holds its branch and is clean still blocks', async ($, on) => {
+    const b = await landedWorld($, on, [mine()], { tip: 'c2' })
+    b.repos[TREE] = { head: 'c2', branch: 'unit/a' }
+    expect((await stopped($)).block).toContain(`git -C /repo worktree remove ${TREE}`)
+  })
+
+  test('a squash-landed unit whose own recorded tree holds its branch and is clean still blocks', async ($, on) => {
+    const b = await landedWorld($, on, [mine()], { tip: 'c2', merged: [], changed: ['a.ts'] })
+    b.repos[TREE] = { head: 'c2', branch: 'unit/a' }
+    expect((await stopped($)).block).toContain('git -C /repo branch -D unit/a')
+  })
+
+  test('a pushed unit branch checked out in the main checkout, merged only into itself, never blocks', async ($, on) => {
+    const b = await landedWorld($, on, [mine({ worktree: null, isDatabaseCreated: true })], { tip: 'c2', upstream: 'c2', merged: ['HEAD', 'c2'] })
+    b.repos['/repo'] = { ...b.repos['/repo'], head: 'c2', branch: 'unit/a' }
+    expect((await stopped($)).block).toBeUndefined()
+  })
+
+  test('a unit whose recorded tree is gone and whose branch a dirty main checkout holds never blocks', async ($, on) => {
+    const b = await landedWorld($, on, [mine()], { tip: 'c2' })
+    b.files.delete(TREE)
+    b.repos['/repo'] = { ...b.repos['/repo'], head: 'c2', branch: 'unit/a' }
+    b.trees['/repo'] = ' M a.ts\n?? b.ts\n'
+    expect((await stopped($)).block).toBeUndefined()
+  })
+
+  test('a unit whose branch another worktree holds never blocks, though its own tree is clean', async ($, on) => {
+    const b = await landedWorld($, on, [mine()], { tip: 'c2' })
+    b.repos[TREE] = { head: 'c2', branch: 'feat/y' }
+    b.repos[`${ROOT}/other`] = { head: 'c2', branch: 'unit/a' }
+    expect((await stopped($)).block).toBeUndefined()
+  })
+
+  test('a landed unit never blocks when the worktree list cannot be read', async ($, on) => {
+    const b = await landedWorld($, on, [mine()], { tip: 'c2' })
+    const modeled = b.run
+    b.run = argv => (argv.slice(3).join(' ') === 'worktree list --porcelain' ? { exitCode: 128, stdout: '' } : modeled?.(argv))
+    expect((await stopped($)).block).toBeUndefined()
+  })
+
   for (const [name, list, git] of [
     ['a unit with no commit of its own', [mine()], { tip: 'c0' }],
     ['a unit whose branch is not merged', [mine()], { tip: 'c2', merged: [] }],

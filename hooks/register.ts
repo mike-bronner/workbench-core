@@ -2073,7 +2073,11 @@ async function isLanded($: EngineInterface, project: string, entry: LedgerEntry)
     const upstream = await gitExitOf($, project, ['rev-parse', '--verify', '-q', `${entry.branch}@{upstream}`])
     if (upstream === undefined || (upstream.exitCode === 0 && !(await isMergedInto(upstream.stdout.trim())))) return undefined
   } else if (entry.start === undefined || !(await isSquashLanded($, project, entry.start, tip))) return undefined
-  if (entry.worktree === null || !(await $.fs.exists(entry.worktree).catch(() => true))) return { entry, hasTree: false }
+  const hasTree = entry.worktree !== null && (await $.fs.exists(entry.worktree).catch(() => true))
+  const own = entry.worktree !== null && hasTree ? await realPathOf($, entry.worktree) : undefined
+  const trees = await gitOut($, project, ['worktree', 'list', '--porcelain'])
+  if (trees === undefined || headsOf(trees).some(head => head.ref === `refs/heads/${entry.branch}` && head.top !== own)) return undefined
+  if (entry.worktree === null || !hasTree) return { entry, hasTree: false }
   const status = await gitExitOf($, entry.worktree, ['status', '--porcelain'])
   return status?.exitCode === 0 && status.stdout.trim() === '' ? { entry, hasTree: true } : undefined
 }

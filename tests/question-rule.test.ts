@@ -1260,6 +1260,14 @@ describe("Mike's question gets a reminder to answer it literally and first", () 
     'Is it green? And which tests ran?',
     'Does it work?)',
     'What?',
+    'Is it **done?**',
+    'Is it _done?_',
+    'Is it done?”',
+    'Is it done?"',
+    "Is it done?'",
+    'Is it done?’',
+    '[Is it done?]',
+    'Fix it.\n\n  how does it fail',
   ]) {
     test(`${JSON.stringify(text)} holds a question`, () => expect(asksAQuestion(text)).toBe(true))
   }
@@ -1274,6 +1282,8 @@ describe("Mike's question gets a reminder to answer it literally and first", () 
     'Somewhere the guard reads it wrong.',
     'When the tests pass, push the branch.',
     'However it reads, keep the rule.',
+    'He said “why?” and left.',
+    'Open https://example.com/a?b=1, then stop.',
     'Show me the diff.',
   ]) {
     test(`${JSON.stringify(text)} holds no question`, () => expect(asksAQuestion(text)).toBe(false))
@@ -1295,6 +1305,12 @@ describe("Mike's question gets a reminder to answer it literally and first", () 
     await $.session.start(start(true))
     await $.prompt.submit(prompt('Fix the parser.'))
     expect((await $.prompt.submit({ ...prompt('Why is the lexer involved?'), turnId: 't' })).context ?? []).toContain(ANSWER_REMINDER)
+  })
+
+  askTest('a question in a session nobody attends still carries the reminder', async ($, on) => {
+    world(on, ATTENDED)
+    await $.session.start(start(false))
+    expect((await $.prompt.submit(prompt('Why did the push fail?'))).context ?? []).toContain(ANSWER_REMINDER)
   })
 
   askTest('a prompt Mike sends with no question carries no reminder', async ($, on) => {

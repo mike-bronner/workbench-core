@@ -197,8 +197,6 @@ has "rule 15 counts folded tool output as unseen"     'Tool output is folded \(r
 has "rule 15 restates what a decision or finding needs" 'When a decision or a finding needs anything from it, restate that in the reply: the finding, its reason, the test results, the risks, and each option with its grade'
 has "rule 15 bans a pointer at the source alone"      'Never point at it by its source alone'
 has "rule 15 keeps each restatement to one line"      'Keep each to one line or one table row \(rule 12\)'
-# Mike ruled on 2026-12-03 that his questions are answered literally and
-# first, never read as rhetorical and never as a request to act.
 has "rule 1 answers a question on the first line"     'When Mike asks a question, the first line answers it \(rule 16\)'
 has "rule 16 answers every question literally"        '16\. \*\*Answer every question Mike asks, literally'
 has "rule 16 answers before anything else"            'answer it in the sense its words carry, before you report or do anything else'

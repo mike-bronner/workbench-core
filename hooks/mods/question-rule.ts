@@ -257,7 +257,7 @@ export const ANSWER_REMINDER =
   'Act only on what the prompt also asks you to do.'
 
 const ASKING_MARK = /\?(?=[\s)\]*_'"’”]|$)/
-const ASKING_OPENER = /(?:^|[.!?:\n])\s*(?:why|how|what)\b/i
+const ASKING_OPENER = /(?:^|[.!?:\n])[^\S\n]*(?:why|how|what)\b/i
 
 export const asksAQuestion = (prompt: string): boolean => {
   const prose = proseOf(prompt)

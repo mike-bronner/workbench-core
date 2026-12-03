@@ -1228,6 +1228,28 @@ describe('AC3: a Stop blocks once per turn while a unit this session recorded ha
     expect((await stopped($)).block).toBeUndefined()
   })
 
+  for (const [name, git] of [
+    ['merged', { tip: 'c2' }],
+    ['squash-landed', { tip: 'c2', merged: [], changed: ['a.ts'] }],
+  ] as const) {
+    test(`an unpushed ${name} unit whose tree is gone never blocks while the main checkout is detached at its tip`, async ($, on) => {
+      const b = await landedWorld($, on, [mine()], git)
+      b.files.delete(TREE)
+      b.repos['/repo'] = { ...b.repos['/repo'], head: 'c2', branch: null }
+      expect((await stopped($)).block).toBeUndefined()
+    })
+
+    test(`a ${name} unit recorded under a symlinked path, whose real path holds its branch, still blocks`, async ($, on) => {
+      const b = await landedWorld($, on, [mine()], git)
+      const real = '/Volumes/dev/worktrees/repo/unit-a'
+      b.stat = path => (path === TREE ? { kind: 'dir', isLink: true, realPath: real } : undefined)
+      b.repos[real] = { head: 'c2', branch: 'unit/a' }
+      const block = (await stopped($)).block ?? ''
+      expect(block).toContain(`- worktree ${TREE}, branch unit/a (unit unit-a). Run:`)
+      expect(block).toContain(`git -C /repo worktree remove ${TREE}`)
+    })
+  }
+
   for (const [name, list, git] of [
     ['a unit with no commit of its own', [mine()], { tip: 'c0' }],
     ['a unit whose branch is not merged', [mine()], { tip: 'c2', merged: [] }],

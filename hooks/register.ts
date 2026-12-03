@@ -2068,6 +2068,7 @@ async function isSquashLanded($: EngineInterface, project: string, start: string
 async function isLanded($: EngineInterface, project: string, entry: LedgerEntry): Promise<Landed | undefined> {
   const tip = await gitOut($, project, ['rev-parse', '--verify', '-q', `refs/heads/${entry.branch}`])
   if (tip === undefined || tip === entry.start) return undefined
+  if ((await gitOut($, project, ['symbolic-ref', '-q', 'HEAD'])) === undefined) return undefined
   const isMergedInto = async (target: string): Promise<boolean> => (await gitExitOf($, project, ['merge-base', '--is-ancestor', tip, target]))?.exitCode === 0
   if (await isMergedInto('HEAD')) {
     const upstream = await gitExitOf($, project, ['rev-parse', '--verify', '-q', `${entry.branch}@{upstream}`])

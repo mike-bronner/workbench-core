@@ -51,10 +51,10 @@ has() { # desc, extended-regex
 # ── 1. The approved rule set ─────────────────────────────────────────────────
 echo "the output style carries the approved rule set:"
 RULE_COUNT="$(printf '%s\n' "$BODY" | grep -cE '^[0-9]+\. \*\*')"
-if [ "$RULE_COUNT" -eq 15 ]; then
-  ok "exactly fifteen numbered rules"
+if [ "$RULE_COUNT" -eq 16 ]; then
+  ok "exactly sixteen numbered rules"
 else
-  no "exactly fifteen numbered rules" "found $RULE_COUNT"
+  no "exactly sixteen numbered rules" "found $RULE_COUNT"
 fi
 has "verify before asserting is stated"             'Verify before you assert'
 has "rule 1 leads with the answer"                  '1\. \*\*Lead with the answer'
@@ -149,7 +149,7 @@ has "rule 12 wins over rules 3, 5 and 15"           'This budget wins over rules
 has "rule 12 allows one table at most"              'Use one table at most per reply'
 has "rule 12 keeps a caveat that changes the act"   'Give a caveat only when it changes what Mike does'
 has "rule 12 bans a recap block"                    'Write no recap and no "what changed" block'
-has "rule 12 never drops what Mike acts on"         'The budget never drops a decision, a question or a command Mike must run'
+has "rule 12 never drops what Mike acts on"         'The budget never drops a decision, a question, a command Mike must run, or the answer to a question Mike asked'
 # A question goes right after its context, not held for the end with that
 # context restated. Mike set this on 2026-10-06. A verdict can still close.
 has "rule 12 asks right after the context appears"  'Ask each question right after the context it depends on first appears'
@@ -197,6 +197,22 @@ has "rule 15 counts folded tool output as unseen"     'Tool output is folded \(r
 has "rule 15 restates what a decision or finding needs" 'When a decision or a finding needs anything from it, restate that in the reply: the finding, its reason, the test results, the risks, and each option with its grade'
 has "rule 15 bans a pointer at the source alone"      'Never point at it by its source alone'
 has "rule 15 keeps each restatement to one line"      'Keep each to one line or one table row \(rule 12\)'
+# Mike ruled on 2026-12-03 that his questions are answered literally and
+# first, never read as rhetorical and never as a request to act.
+has "rule 1 answers a question on the first line"     'When Mike asks a question, the first line answers it \(rule 16\)'
+has "rule 16 answers every question literally"        '16\. \*\*Answer every question Mike asks, literally'
+has "rule 16 answers before anything else"            'answer it in the sense its words carry, before you report or do anything else'
+has "rule 16 never reads a question as rhetorical"    'Never read it as rhetorical, and never skip it'
+has "rule 16 keeps a question from being a request"   'A question is not a request to act'
+has "rule 16 gives a why question its cause"          '"Why does X happen\?" gets the cause, not a fix'
+has "rule 16 gives a can question yes or no"          '"Can we do X\?" gets yes or no and the reason, not the change'
+has "rule 16 acts only on an asked action"            'Act only when the prompt also asks for the action'
+has "rule 16 answers each of several questions"       'When a prompt holds several questions, answer each one'
+if grep -qF '## Questions the user asks' "$ROOT/hooks/mods/prompt-rules.ts"; then
+  ok "the system prompt carries the question rule too"
+else
+  no "the system prompt carries the question rule too" "hooks/mods/prompt-rules.ts has no Questions the user asks section"
+fi
 has "the table habit is stated"                     'three or more comparable items in a table, and use one table at most'
 has "the caveat habit is stated, and is not a hedge" 'honest caveat only when it changes what Mike does.{0,60}It is not a hedge'
 has "the synthesis habit is stated"                 'Synthesize sub-agent output'

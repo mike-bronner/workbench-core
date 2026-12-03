@@ -626,6 +626,16 @@ describe('the working rules on commits and code comments', () => {
   })
 })
 
+describe("the working rule on the user's questions", () => {
+  test('a question is answered literally and first, is no instruction, and each one is answered', () => {
+    expect(RULES).toContain('## Questions the user asks')
+    expect(RULES).toContain("- When the user's prompt asks a question, answer it literally, in the sense its words carry, and answer it first. Lead the reply with that answer, before you report or do anything else.")
+    expect(RULES).toContain('Never treat the question as rhetorical, and never skip it: the user asks for a reason.')
+    expect(RULES).toContain('- A question is not an instruction. "Why does X happen?" gets the cause, not a fix. "Can we do X?" gets yes or no and the reason, not the change. Act only when the prompt also asks for the action.')
+    expect(RULES).toContain('- When a prompt holds several questions, answer each one.')
+  })
+})
+
 describe('the working rule on one project per session', () => {
   test('a session works only for its own project, and hands other work to its session', () => {
     expect(RULES).toContain('## One project per session')

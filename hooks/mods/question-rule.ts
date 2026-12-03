@@ -250,3 +250,16 @@ export function agentResultForwards(result: unknown): boolean {
   const texts = (content as ApiBlock[]).filter(block => block?.type === 'text').map(block => String(block.text ?? ''))
   return asksMike(texts.join('\n'))
 }
+
+export const ANSWER_REMINDER =
+  "Mike's prompt asks a question. Lead your reply with the answer to each question in it, in its literal sense, before you report or do anything else. " +
+  'A question is not an instruction: "why does X happen?" gets the cause, not a fix, and "can we do X?" gets yes or no and the reason, not the change. ' +
+  'Act only on what the prompt also asks you to do.'
+
+const ASKING_MARK = /\?(?=[\s)\]*_'"’”]|$)/
+const ASKING_OPENER = /(?:^|[.!?:\n])\s*(?:why|how|what)\b/i
+
+export const asksAQuestion = (prompt: string): boolean => {
+  const prose = proseOf(prompt)
+  return ASKING_MARK.test(prose) || ASKING_OPENER.test(prose)
+}

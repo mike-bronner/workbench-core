@@ -288,6 +288,7 @@ import { denyOf as dispatchDenyOf, hintOf as dispatchHintOf, unitHintOf } from '
 import { isInScope, isWorkType, outsideDenyOf, unreadableDenyOf, workdirPathsOf } from './mods/project-scope'
 import { REMIND_STORE_KEY, hasDotPart, isInRoots, isWholeFileWrite, reminderOf, remindedOf, splitTarget, targetOf } from './mods/delegation'
 import {
+  ANSWER_REMINDER,
   ASKS_NOTHING,
   ASKS_USER,
   HAND_BACK_REMINDER,
@@ -295,6 +296,7 @@ import {
   REPROMPT_REASON,
   aboveOf,
   agentResultForwards,
+  asksAQuestion,
   classifierText,
   endsOnQuestion,
   handBackDelivered,
@@ -2467,7 +2469,7 @@ export const register: Register = on => {
     const forwards = e.origin.kind === 'task-notification' && notificationForwards(e.text)
     const isHandBack = sessionAttended === true && e.origin.kind === 'task-notification' && notificationHandsBack(e.text)
     const lingering = e.origin.kind === 'task-notification' ? lingeringTaskOf(e.text) : undefined
-    const added = [...(isHandBack ? [HAND_BACK_REMINDER] : []), ...(lingering === undefined ? [] : [lingeringReminderOf(lingering, handBackDelivered(e.text, lingering))])]
+    const added = [...(isMike && asksAQuestion(e.text) ? [ANSWER_REMINDER] : []), ...(isHandBack ? [HAND_BACK_REMINDER] : []), ...(lingering === undefined ? [] : [lingeringReminderOf(lingering, handBackDelivered(e.text, lingering))])]
     const reminded = added.length === 0 ? e : { ...e, context: [...(e.context ?? []), ...added] }
     if (e.turnId !== undefined) {
       if (forwards) await update($, turnForwards, () => true)

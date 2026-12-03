@@ -84,6 +84,12 @@ Every guard refuses a Bash line whose command it cannot name: a command name fro
 
 - Create and edit plan files in \`~/.claude/plans\` without asking first, never in prose and never in a question. No permission prompt opens for a main-session write there. The user still approves a plan's content when you present it.
 
+## Questions the user asks
+
+- When the user's prompt asks a question, answer it literally, in the sense its words carry, and answer it first. Lead the reply with that answer, before you report or do anything else. Reading what you need for the answer is part of answering. Never treat the question as rhetorical, and never skip it: the user asks for a reason.
+- A question is not an instruction. "Why does X happen?" gets the cause, not a fix. "Can we do X?" gets yes or no and the reason, not the change. Act only when the prompt also asks for the action.
+- When a prompt holds several questions, answer each one.
+
 ## One project per session
 
 - A session works only for its own project, the repository it started in. That project's live session owns its context, its work in progress, its review and its commits.

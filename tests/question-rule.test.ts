@@ -3,6 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import {
+  ANSWER_REMINDER,
   ASKS_NOTHING,
   ASKS_USER,
   CONTEXT_ITEM,
@@ -11,6 +12,7 @@ import {
   REPROMPT_REASON,
   aboveOf,
   agentResultForwards,
+  asksAQuestion,
   contextRefusalOf,
   handBackDelivered,
   handBackItem,
@@ -1235,6 +1237,87 @@ describe('a hand-back from an agent that still waits on its own background work 
       world(on, ATTENDED)
       await $.session.start(start(true))
       expect(stopsOf((await $.prompt.submit(prompt(text, origin))).context)).toEqual([])
+    })
+  }
+})
+
+describe("Mike's question gets a reminder to answer it literally and first", () => {
+  test('the reminder asks for a literal answer first, and keeps a question from being an instruction', () => {
+    expect(ANSWER_REMINDER).toContain('Lead your reply with the answer to each question in it, in its literal sense, before you report or do anything else.')
+    expect(ANSWER_REMINDER).toContain('A question is not an instruction')
+    expect(ANSWER_REMINDER).toContain('"why does X happen?" gets the cause, not a fix')
+    expect(ANSWER_REMINDER).toContain('"can we do X?" gets yes or no and the reason, not the change')
+    expect(ANSWER_REMINDER).toContain('Act only on what the prompt also asks you to do.')
+  })
+
+  for (const text of [
+    'why are you still asking to push and commit?',
+    'why are you still asking to push and commit',
+    'Can we drop the old gate?',
+    'The suite failed. Why',
+    '  how does the guard read a quoted path',
+    'Fix the parser. Also, what changed in the lexer?',
+    'Is it green? And which tests ran?',
+    'Does it work?)',
+    'What?',
+  ]) {
+    test(`${JSON.stringify(text)} holds a question`, () => expect(asksAQuestion(text)).toBe(true))
+  }
+
+  for (const text of [
+    'Fix the parser and run its tests.',
+    'Open https://example.com/search?q=parser and read it.',
+    'Run `git log --oneline -n 1?` next.',
+    'Run this:\n```\nwhy?\n```',
+    '> why does it fail?\nFix the failure quoted above.',
+    'Add the line "what now?" to the README.',
+    'Somewhere the guard reads it wrong.',
+    'When the tests pass, push the branch.',
+    'However it reads, keep the rule.',
+    'Show me the diff.',
+  ]) {
+    test(`${JSON.stringify(text)} holds no question`, () => expect(asksAQuestion(text)).toBe(false))
+  }
+
+  for (const [name, origin] of [
+    ['typed in the composer', COMPOSER],
+    ['sent from the phone bridge', { kind: 'bridge' }],
+  ] as const) {
+    askTest(`a question ${name} carries the reminder`, async ($, on) => {
+      world(on, ATTENDED)
+      await $.session.start(start(true))
+      expect((await $.prompt.submit(prompt('Why did the push fail?', origin))).context ?? []).toContain(ANSWER_REMINDER)
+    })
+  }
+
+  askTest('a question Mike sends into a running turn carries the reminder', async ($, on) => {
+    world(on, ATTENDED)
+    await $.session.start(start(true))
+    await $.prompt.submit(prompt('Fix the parser.'))
+    expect((await $.prompt.submit({ ...prompt('Why is the lexer involved?'), turnId: 't' })).context ?? []).toContain(ANSWER_REMINDER)
+  })
+
+  askTest('a prompt Mike sends with no question carries no reminder', async ($, on) => {
+    world(on, ATTENDED)
+    await $.session.start(start(true))
+    expect((await $.prompt.submit(prompt('Fix the parser and run its tests.'))).context ?? []).not.toContain(ANSWER_REMINDER)
+  })
+
+  for (const [name, origin, text] of [
+    ['a task notification', NOTIFICATION, notification('Agent "Fix the parser" finished', 'Why does the gate refuse this push? It names no remote.')],
+    ['a peer message', { kind: 'peer' }, 'Why does the gate refuse this push?'],
+    ['a peer SendMessage', { kind: 'peer-send-message' }, 'Why does the gate refuse this push?'],
+    ['an SDK host', { kind: 'sdk' }, 'Why does the gate refuse this push?'],
+    ['a channel', { kind: 'channel', server: 'slack' }, 'Why does the gate refuse this push?'],
+    ['a scheduled trigger', { kind: 'scheduled-trigger' }, 'Why does the gate refuse this push?'],
+    ['a scheduled fire in the composer', COMPOSER, '<scheduled-task name="nightly">Why does the gate refuse this push?'],
+    ['an auto-continuation', { kind: 'auto-continuation' }, 'Why does the gate refuse this push?'],
+  ] as const) {
+    askTest(`a question from ${name} carries no reminder`, async ($, on) => {
+      world(on, ATTENDED)
+      await $.session.start(start(true))
+      expect(asksAQuestion(text)).toBe(true)
+      expect((await $.prompt.submit(prompt(text, origin))).context ?? []).not.toContain(ANSWER_REMINDER)
     })
   }
 })

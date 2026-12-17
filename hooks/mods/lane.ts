@@ -41,8 +41,19 @@ const ATTENDED_ORIGINS: ReadonlySet<PromptOrigin['kind']> = new Set([
 
 export const isScheduledFire = (text: string): boolean => text.trimStart().startsWith('<scheduled-task ')
 
-export const isAttendedPrompt = (origin: PromptOrigin, text: string): boolean =>
-  ATTENDED_ORIGINS.has(origin.kind) && !isScheduledFire(text)
+// An SDK host a person types into, which declares itself by setting
+// WORKBENCH_ATTENDED_HOST to its name when it starts Claude. Herdr's agent-chat
+// is one: a chat pane Mike types into, which the engine sees only as an SDK
+// session with `sdk` turns. Only a name listed here counts, so a scripted SDK
+// run stays unattended unless it sets one of these names on purpose.
+export const ATTENDED_HOSTS: ReadonlySet<string> = new Set(['herdr-agent-chat'])
+
+export const isAttendedHost = (host: string | undefined): boolean => host !== undefined && ATTENDED_HOSTS.has(host)
+
+// In an attended host's session, the host's own `sdk` turn is the person's
+// message, so it counts as attended too. A scheduled fire never does.
+export const isAttendedPrompt = (origin: PromptOrigin, text: string, isHostAttended = false): boolean =>
+  (ATTENDED_ORIGINS.has(origin.kind) || (isHostAttended && origin.kind === 'sdk')) && !isScheduledFire(text)
 
 export const isAttendedSession = (isInteractive: boolean, agent: string | undefined, pipeline: string | undefined): boolean =>
   isInteractive && !agent && pipeline !== '1'

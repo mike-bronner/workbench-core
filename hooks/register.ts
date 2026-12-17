@@ -41,7 +41,7 @@
 // hook branches where several features share the event.
 
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, FsEntry, InstructionFile, PromptComposeSection, Register, RenderElement, ToolCallResult, TurnUsage } from 'claude-code'
+import type { EngineInterface, FsEntry, InstructionFile, PromptComposeSection, PromptOrigin, Register, RenderElement, ToolCallResult, TurnUsage } from 'claude-code'
 
 import type { CacheState, ChurnEvent, PaneContent, WorkbenchCallerLane, WorkbenchShellParse } from '../types'
 import { BRIEF_SLOTS, checkBrief } from './mods/brief'
@@ -200,7 +200,7 @@ import {
 import { FAILED_REFUSAL, SUBAGENT_REFUSAL, commitVerdict } from './mods/commit-guard'
 import { dryRunArgvOf, followedTagsOf } from './mods/follow-tags'
 import { subjectVerdict } from './mods/commit-subject'
-import { isAttendedPrompt, isAttendedSession, isDesktopSession, isScheduledFire, laneOf } from './mods/lane'
+import { isAttendedHost, isAttendedPrompt, isAttendedSession, isDesktopSession, isScheduledFire, laneOf } from './mods/lane'
 import { bareSetRefusal, repairedNotice, runsGit } from './mods/false-bare'
 import { bufferWarningOf } from './mods/monitor'
 import { parseShell } from './mods/shell'
@@ -2325,6 +2325,11 @@ export const register: Register = on => {
   // Set at every load, because a reload runs session.start again. Undefined
   // until then: the question rule reads it as unattended, and the noun rejects.
   let sessionAttended: boolean | undefined
+  // Set at session start: the host declared itself one a person types into.
+  let hostAttended = false
+  // A person's own prompt or command: typed, sent from a phone, or, in a host
+  // that declared itself attended, the host's own `sdk` turn.
+  const isMikeOrigin = (origin: PromptOrigin): boolean => isPersonOrigin(origin) || (hostAttended && origin.kind === 'sdk')
   // CLAUDE_CODE_AGENT, read at session start: a top-level --agent run's name.
   let agentName: string | undefined
   let isStartSettled = false
@@ -2400,7 +2405,8 @@ export const register: Register = on => {
         sessionKind: await $.env.get('CLAUDE_CODE_SESSION_KIND'),
         scheduledRun: await $.env.get('CLAUDE_CODE_HOST_SCHEDULED_RUN'),
       })
-      sessionAttended = isAttendedSession(e.isInteractive || isDesktop, agentName, await $.env.get('WORKBENCH_DEV_TEAM_PIPELINE'))
+      hostAttended = isAttendedHost(await $.env.get('WORKBENCH_ATTENDED_HOST'))
+      sessionAttended = isAttendedSession(e.isInteractive || isDesktop || hostAttended, agentName, await $.env.get('WORKBENCH_DEV_TEAM_PIPELINE'))
       const { value: startedAt } = await $.state.get(STARTED_AT)
       if (startedAt === undefined) await $.state.set(STARTED_AT, await $.clock.now())
       for (const command of COMMANDS) await $.command.register(command)
@@ -2462,7 +2468,7 @@ export const register: Register = on => {
   // A prompt Mike sends starts a task, for the intake nudge. A new turn a
   // person opened gets recall's block beside the prompt, at the tail.
   on('prompt.submit', async ($, e, next) => {
-    const isMike = isPersonOrigin(e.origin) && !isScheduledFire(e.text)
+    const isMike = isMikeOrigin(e.origin) && !isScheduledFire(e.text)
     const isNewRequest = isMike || e.turnId === undefined
     const id = isNewRequest ? ++requestCount : requestCount
     if (isMike) await update($, commitApproval, () => 'none' as const)
@@ -2481,7 +2487,7 @@ export const register: Register = on => {
       return next(reminded)
     }
     await update($, turnForwards, () => forwards)
-    await update($, turnAttended, () => isAttendedPrompt(e.origin, e.text))
+    await update($, turnAttended, () => isAttendedPrompt(e.origin, e.text, hostAttended))
     await update($, turnScheduled, () => e.origin.kind === 'scheduled-trigger' || isScheduledFire(e.text))
     await update($, reprompted, () => false)
     await update($, teardownReminded, () => false)
@@ -2869,7 +2875,7 @@ export const register: Register = on => {
   on('command.run', async ($, e, next) => {
     if (!OURS.has(e.command)) return next(e)
     if (e.command === 'orchestrator') {
-      if (!isPersonOrigin(e.origin)) return { text: REFUSAL }
+      if (!isMikeOrigin(e.origin)) return { text: REFUSAL }
       const toggle = toggleOf(e.args)
       if (toggle === undefined) {
         $.ui.toast(USAGE)
@@ -2882,7 +2888,7 @@ export const register: Register = on => {
       return {}
     }
     if (e.command === PENDING) {
-      if (!isPersonOrigin(e.origin)) return { text: PENDING_REFUSAL }
+      if (!isMikeOrigin(e.origin)) return { text: PENDING_REFUSAL }
       await processPendingSummaries($, e.args)
       return {}
     }

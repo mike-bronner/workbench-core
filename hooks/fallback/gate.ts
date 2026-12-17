@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 
 import { sessionDirOf } from '../mods/fallback.ts'
-import { isAttendedSession } from '../mods/lane.ts'
+import { isAttendedHost, isAttendedSession } from '../mods/lane.ts'
 
 export type Env = Record<string, string | undefined>
 export type HookInput = {
@@ -53,5 +53,6 @@ export function activeSession(env: Env, input: HookInput): string | undefined {
 
 export const isAttended = (env: Env): boolean => {
   const entry = env.CLAUDE_CODE_ENTRYPOINT ?? ''
-  return isAttendedSession(!UNATTENDED_ENTRYPOINTS.has(entry) && !entry.startsWith('sdk'), env.CLAUDE_CODE_AGENT, env.WORKBENCH_DEV_TEAM_PIPELINE)
+  const isInteractive = (!UNATTENDED_ENTRYPOINTS.has(entry) && !entry.startsWith('sdk')) || isAttendedHost(env.WORKBENCH_ATTENDED_HOST)
+  return isAttendedSession(isInteractive, env.CLAUDE_CODE_AGENT, env.WORKBENCH_DEV_TEAM_PIPELINE)
 }

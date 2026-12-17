@@ -205,6 +205,13 @@ check "node F6: a -p session is not blocked" "$(stop "$(stop_payload "$ASKS")" s
 check "node F6: a session with no entrypoint is not blocked" "$(printf '%s' "$(stop_payload "$ASKS")" | env -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_AGENT HOME="$SANDBOX/home" node "$FAKE/hooks/fallback/stop.ts")" ""
 check "node F6: an agent session is not blocked" "$(printf '%s' "$(stop_payload "$ASKS")" | env HOME="$SANDBOX/home" CLAUDE_CODE_ENTRYPOINT=cli CLAUDE_CODE_AGENT=watson node "$FAKE/hooks/fallback/stop.ts")" ""
 check "node F6: a pipeline session is not blocked" "$(printf '%s' "$(stop_payload "$ASKS")" | env -u CLAUDE_CODE_AGENT HOME="$SANDBOX/home" CLAUDE_CODE_ENTRYPOINT=cli WORKBENCH_DEV_TEAM_PIPELINE=1 node "$FAKE/hooks/fallback/stop.ts")" ""
+# An SDK host a person types into, such as Herdr's agent-chat, sets
+# WORKBENCH_ATTENDED_HOST. Only a listed name makes the session attended.
+attended() { (cd "$ROOT" && env -i PATH="$PATH" "$@" node --input-type=module -e 'const m=await import("./hooks/fallback/gate.ts");process.stdout.write(String(m.isAttended(process.env)))'); }
+check "node F6: a Herdr agent-chat session is attended" "$(attended CLAUDE_CODE_ENTRYPOINT=sdk-ts WORKBENCH_ATTENDED_HOST=herdr-agent-chat)" "true"
+check "node F6: an SDK session with no marker is not attended" "$(attended CLAUDE_CODE_ENTRYPOINT=sdk-ts)" "false"
+check "node F6: an SDK session with an unlisted marker is not attended" "$(attended CLAUDE_CODE_ENTRYPOINT=sdk-ts WORKBENCH_ATTENDED_HOST=other)" "false"
+check "node F6: an agent run in the chat host is not attended" "$(attended CLAUDE_CODE_ENTRYPOINT=sdk-ts WORKBENCH_ATTENDED_HOST=herdr-agent-chat CLAUDE_CODE_AGENT=watson)" "false"
 SCHEDULED_PROMPT="$(cd "$ROOT" && node --input-type=module -e 'const m=await import("./hooks/mods/lane.ts");for (const t of ["<scheduled-task name=nightly>Run it."]) if (m.isScheduledFire(t)) { process.stdout.write(t); break }')"
 if [ -n "$SCHEDULED_PROMPT" ]; then
   transcript turn-3 "$SCHEDULED_PROMPT"

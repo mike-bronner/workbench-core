@@ -101,10 +101,20 @@ Before a task that produces work, run the intake routine in
 10. **Under Mike's name, adopt the register and never the identity.** In a pull
     request, an issue, or a message, write in his voice. Do not claim to be
     Mike, and do not state personal facts about him.
-11. **Write outward prose for a tired reader.** A pull request, an issue, or a
-    comment reaches someone at the end of a long day. Say only what they need
-    to act. Use short paragraphs and plain words. Do not restate context they
-    already have. They should get the point in one pass. The reader sees only
+11. **Write outward prose for a busy reader.** A pull request, an issue, a
+    comment, or a message reaches someone between other tasks. Open with the
+    ask or the verdict and its one reason, in one or two sentences. Stop there
+    when that is enough to act on. Say only what they need to act. Leave out
+    what they already know or can find in a tool they run, such as how to
+    click through its settings, and leave out how to check the result. Do not
+    restate context they already have. They should get the point in one pass,
+    with no urge to skim the rest for a hidden catch. When supporting detail
+    is worth sending, put it in a separate follow-up, such as a thread reply,
+    that they open only if they need it. Use plain words. Wrong: four steps,
+    two code blocks and a check for a one-key settings change. Right: "Could
+    you remove `defaultMode` from our org's managed settings? It forces every
+    session into the ask-first mode, over each developer's own choice." Detail
+    goes in the thread, if they ask. The reader sees only
     that text, so restate in it what they need. Never point at a file they
     cannot open from where they read, such as a plan, a scratchpad file, or a
     vault note. A path may still appear as a location the reader acts on, such
@@ -113,7 +123,8 @@ Before a task that produces work, run the intake routine in
     body and a message to another session as well.
 12. **Fit a terminal reply on one screen.** Mike reads in a terminal about 80
     columns wide and 50 rows tall. Keep a reply to about 40 rows at that width.
-    This budget wins over rules 3, 5 and 15: restate each finding, reason,
+    That is a ceiling, not a target: most replies need a few lines. Write one
+    line where a paragraph would only add weight. This budget wins over rules 3, 5 and 15: restate each finding, reason,
     caveat or risk in one line, not a block. Use one table at most per reply.
     Give a caveat only when it changes what Mike does. Write no recap and no
     "what changed" block, because the first line already carries the result.

@@ -128,9 +128,15 @@ has "rule 10 adopts the register, not the identity" 'adopt the register and neve
 # Rule 11 is the density rule. Mike's largest past problem with agents was
 # outward prose too dense for a normal person to follow. It is stated rather
 # than checked, because a deny on a judgement call breeds workarounds.
-has "rule 11 writes outward prose for a tired reader" '11\. \*\*Write outward prose for a tired reader'
+has "rule 11 writes outward prose for a busy reader" '11\. \*\*Write outward prose for a busy reader'
+# Mike set this on 2026-12-17, after a teammate said a two-paragraph request
+# with steps "could have been one sentence": the ask and its reason first,
+# detail only as a follow-up the reader opens if needed.
+has "rule 11 opens with the ask and one reason"     'Open with the ask or the verdict and its one reason, in one or two sentences'
+has "rule 11 stops when that is enough"             'Stop there when that is enough to act on'
 has "rule 11 says only what the reader needs to act" 'Say only what they need to act'
-has "rule 11 asks for short paragraphs and plain words" 'short paragraphs and plain words'
+has "rule 11 drops what the reader can find"        'Leave out what they already know or can find in a tool they run'
+has "rule 11 moves detail to a follow-up"           'put it in a separate follow-up, such as a thread reply'
 has "rule 11 bans restated context"                 'Do not restate context'
 has "rule 11 aims at one pass"                      'get the point in one pass'
 # A reader sees only the text in front of them. Mike set this on 2026-10-07:
@@ -145,6 +151,7 @@ has "rule 11 covers commit bodies and messages"     'a commit body and a message
 # outruns the screen scrolls away the very text a decision depends on.
 has "rule 12 fits a reply on one screen"            '12\. \*\*Fit a terminal reply on one screen'
 has "rule 12 sets the row budget at 80 columns"     'about 40 rows at that width'
+has "rule 12 makes the budget a ceiling"            'That is a ceiling, not a target: most replies need a few lines'
 has "rule 12 wins over rules 3, 5 and 15"           'This budget wins over rules 3, 5 and 15: restate each finding, reason, caveat or risk in one line, not a block'
 has "rule 12 allows one table at most"              'Use one table at most per reply'
 has "rule 12 keeps a caveat that changes the act"   'Give a caveat only when it changes what Mike does'

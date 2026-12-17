@@ -112,7 +112,7 @@ export const proseRefusal = (findings: readonly string[]): string =>
     '',
     ...findings,
     '',
-    'Rewrite the body, then send it again. The rules are in your output style: verdict first, reasons next, short plain paragraphs a tired reader follows.',
+    'Rewrite the body, then send it again. The rules are in your output style: the ask or verdict and its one reason first, in plain words, with detail left for a follow-up.',
     'Re-read the WHOLE document after editing. Length is a property of the finished text, not of the paragraph you just appended.',
   ].join('\n')
 

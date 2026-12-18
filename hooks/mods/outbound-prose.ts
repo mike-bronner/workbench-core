@@ -13,6 +13,7 @@
 // why. Pure functions only: the engine follows `$` into no imported function.
 
 import type { WorkbenchShellParse as ShellParse, WorkbenchShellStatement as Statement } from '../../types'
+import { isLiteralAt } from './shell'
 
 const BOT_REGION = /<!--[^>]*auto-generated comment[\s\S]*?-->[\s\S]*?<!--[^>]*end of auto-generated comment[^>]*-->/gi
 const FENCED = /^[ \t]*(```|~~~)[\s\S]*?^[ \t]*\1[ \t]*$/gm
@@ -221,9 +222,7 @@ const SUBSTITUTED = '$_'
 const SHORT_INLINE = ['-b', '-n', '-m']
 const MOVERS: ReadonlySet<string> = new Set(['cd', 'pushd', 'popd'])
 
-// What the shell may expand in a word: a `$`. The parse drops quote marks and
-// keeps a parameter expansion as its text, so a word that holds a `$` is
-// refused whatever its quoting was. A live backtick or `$(...)` in a word
+// What the shell may expand in a word: a `$`. A live backtick or `$(...)` in a word
 // becomes the parse's substitution mark, which holds a `$` too, so a backtick
 // left in a word is literal.
 const WORD_EXPANDS = /\$/
@@ -285,7 +284,8 @@ export const UNREAD_BODY =
 export const EXPANDED_BODY =
   'Outbound prose guard (workbench-core): this gh body or body-file name holds a $ the shell may expand, or a heredoc body without quotes holds a $ or a backtick, so the guard cannot read what gets posted, and it is refused. ' +
   "A body that needs a literal $ goes in a quoted heredoc (--body-file - <<'EOF' ... EOF) or in a file the command names. " +
-  'The guard cannot see quote marks, so a $ in single quotes on the command line is refused too.'
+  'A $ in single quotes on the command line is refused too. ' +
+  'The one exception is a gh api graphql query in single quotes: its $ variables pass, unless it holds a backtick or $(.'
 
 export const MOVED_BODY =
   'Outbound prose guard (workbench-core): this line changes directory before the gh call, so the guard cannot tell which relative body file gets posted, and it is refused. ' +
@@ -295,7 +295,7 @@ export const MOVED_BODY =
 // variables, which carry a mutation's prose under any name: they are read when
 // the query is a mutation, left out when it is not, and kept as variables when
 // the query is a file the caller has yet to read.
-function apiParts(args: readonly string[], stdin: Stdin | undefined): BodyPart[] | string {
+function apiParts(args: readonly string[], stdin: Stdin | undefined, isLiteral: (at: number) => boolean): BodyPart[] | string {
   const parts: BodyPart[] = []
   const variables: (BodyPart | string)[] = []
   let isGraphql = false
@@ -335,7 +335,7 @@ function apiParts(args: readonly string[], stdin: Stdin | undefined): BodyPart[]
       } else if ((isProse || isQuery) && isTyped && field.startsWith('@')) part = fromWord({ file: field.slice(1), isJson: false, ...(isProse ? {} : { isQuery: true }) })
       else if (isQuery) {
         isMutation = mutates(field)
-        if (isMutation) part = fromWord({ text: field })
+        if (isMutation) part = isLiteral(step === 1 ? i : i + 1) && !/`|\$\(/.test(field) ? { text: field } : fromWord({ text: field })
       } else if (isProse) part = fromWord({ text: field })
       else if (!SKIP_KEYS.has(leaf.toLowerCase()))
         variables.push(isTyped && field === '@-' ? fromStdin(stdin) : isTyped && field.startsWith('@') ? fromWord({ file: field.slice(1), isJson: false }) : fromWord({ text: field }))
@@ -378,13 +378,13 @@ export function proseOfJson(text: string): string {
   return out.join('\n\n')
 }
 
-function ghParts(args: readonly string[], subAt: number, stdin: Stdin | undefined): BodyPart[] | string | undefined {
+function ghParts(args: readonly string[], subAt: number, stdin: Stdin | undefined, isLiteral: (at: number) => boolean): BodyPart[] | string | undefined {
   const kind = proseCommandOf(args, subAt)
   if (kind === undefined) return undefined
   if (kind === 'api') {
     const at = args.findIndex(a => a.toLowerCase() === 'api')
     try {
-      return apiParts(args.slice(at + 1), stdin)
+      return apiParts(args.slice(at + 1), stdin, k => isLiteral(at + 1 + k))
     } catch {
       return UNREAD_BODY
     }
@@ -421,8 +421,6 @@ export function flagParts(args: readonly string[], inline: ReadonlySet<string>, 
 // The bodies a Bash line posts through gh. A gh word anywhere in a statement
 // counts, as the bash guard read it: a retry that merged two lines puts the
 // call after the first.
-// A body word or an unquoted heredoc body that holds a `$` or a backtick is
-// refused unread: the guard reads the line only through the parse.
 // A gh call nested in a line that feeds a heredoc to a shell is refused
 // unread, quoted heredoc or not: an unquoted one is expanded by the outer
 // shell before the inner shell reads it, so the parse sees other text than
@@ -437,7 +435,7 @@ export function bashBodies(parse: ShellParse): BodyReading {
     const at = st.name === 'gh' ? st.nameAt : st.words.findIndex(w => base(w) === 'gh')
     if (at < 0) continue
     const args = st.name === 'gh' ? st.args : st.words.slice(at + 1)
-    const found = ghParts(args, st.name === 'gh' ? st.subcommandAt : -1, stdinOf(st))
+    const found = ghParts(args, st.name === 'gh' ? st.subcommandAt : -1, stdinOf(st), k => isLiteralAt(st, at + 1 + k))
     if (found === undefined) continue
     isProse = true
     if (feedsShell && st.depth > 0) return { unread: UNREAD_BODY }

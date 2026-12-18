@@ -168,7 +168,7 @@ describe('the outbound prose guard', () => {
     for (const command of ["gh pr comment 1 --body 'It costs $5.'", 'gh pr comment 1 --body "It costs \\$5."']) {
       expect([command, await refusal($, b, bash(command))]).toEqual([command, EXPANDED_BODY])
     }
-    expect(EXPANDED_BODY).toContain('a $ in single quotes on the command line is refused too')
+    expect(EXPANDED_BODY).toContain('A $ in single quotes on the command line is refused too')
   })
 
   test('a relative body file after a change of directory is refused', async ($, on) => {
@@ -334,6 +334,42 @@ describe('the outbound prose guard', () => {
       expect([command, await refusal($, b, bash(command))]).toEqual([command, undefined])
     }
     expect(await refusal($, b, bash('gh api graphql -F query=@m.graphql -f text="$X"'))).toBe(EXPANDED_BODY)
+  })
+
+  test('a graphql query in single quotes may hold $ variables, and every other $ is refused as before', async ($, on) => {
+    const b = await session($, on, true)
+    const query = 'mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }'
+    for (const command of [
+      `gh api graphql -f query='${query}' -f id=PRRT_x`,
+      `gh api graphql -F query='${query}' -F id=PRRT_x`,
+      `gh api graphql --raw-field query='${query}' --raw-field id=PRRT_x`,
+      `gh api graphql --raw-field='query=${query}' -f id=PRRT_x`,
+      `gh api graphql -f'query=${query}' -f id=PRRT_x`,
+      `GH_HOST=github.com gh api graphql -f query='${query}' -f id=PRRT_x`,
+    ]) {
+      expect([command, await refusal($, b, bash(command))]).toEqual([command, undefined])
+    }
+    for (const command of [
+      `gh api graphql -f query="${query}" -f id=PRRT_x`,
+      `gh api graphql -f query="${query.replaceAll('$', '\\$')}" -f id=PRRT_x`,
+      'gh api graphql -f query=mutation{resolveReviewThread{thread{id:$id}}} -f id=PRRT_x',
+      `gh api graphql -f query=$'${query}' -f id=PRRT_x`,
+      `gh api graphql -f query='mutation('$id': ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }' -f id=PRRT_x`,
+      `gh api graphql --raw-field="query=${query}" -f id=PRRT_x`,
+      `GH_HOST=github.com gh api graphql -f query="${query}" -f id=PRRT_x`,
+      `gh api graphql -f query='mutation($id: ID!) { a(b: "\`date\`") }' -f id=PRRT_x`,
+      `gh api graphql -f query='mutation($id: ID!) { a(b: "$(date)") }' -f id=PRRT_x`,
+      `gh api graphql -f query='${query}' -f body='It costs $5.'`,
+      "gh api repos/o/r/issues/1/comments -f body='It costs $5.'",
+    ]) {
+      expect([command, await refusal($, b, bash(command))]).toEqual([command, EXPANDED_BODY])
+    }
+    const live = `gh api graphql -f query="${query.replaceAll('$', '\\$')} $(cat x)" -f id=PRRT_x`
+    expect([live, [EXPANDED_BODY, UNREAD_BODY].includes((await refusal($, b, bash(live))) ?? '')]).toEqual([live, true])
+    const posting = `mutation($id: ID!) { addComment(input: {subjectId: $id, body: "${SEMI}"}) { clientMutationId } }`
+    expect(await refusal($, b, bash(`gh api graphql -f query='${posting}' -f id=I_1`))).toContain('Split it.')
+    expect(await refusal($, b, bash(`gh api graphql -f query='${posting.replace(SEMI, DASH)}' -f id=I_1`))).toContain('Use a colon')
+    expect(await refusal($, b, bash(`gh api graphql -f query='${query}' -f note='${SEMI}'`))).toContain('Split it.')
   })
 
   test('nested and array MCP arguments are read, and identifiers at any depth are not', async ($, on) => {

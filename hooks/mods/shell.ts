@@ -754,6 +754,7 @@ type Raw = {
   expanding: number[]
   decoded: number[]
   globbing: number[]
+  loose: number[]
   // Whether the command stands inside a [[ ]] test, wholly or in part.
   isTest: boolean
 }
@@ -830,10 +831,12 @@ function lex(text: string, reading: Reading, source: ShellSource, depth: number,
   let expanding: number[] = []
   let decoded: number[] = []
   let globbing: number[] = []
+  let loose: number[] = []
   let isGlobbing = false
   // Whether the word holds a `$` inside double quotes.
   let isExpanding = false
   let isDecoded = false
+  let isLoose = false
   let word = ''
   let hasWord = false
   // Where the command's first character stands in `line`, or -1.
@@ -887,6 +890,7 @@ function lex(text: string, reading: Reading, source: ShellSource, depth: number,
       if (isExpanding || word.includes(UNQUOTED)) expanding.push(words.length - 1)
       if (isDecoded) decoded.push(words.length - 1)
       if (isGlobbing) globbing.push(words.length - 1)
+      if (isLoose || word.includes(UNQUOTED)) loose.push(words.length - 1)
       // FROZEN compat branch: delete only, once the bash/zsh check retires compat.
       if (exact && isReserved && word === 'case') caseAt = words.length - 1
       if (exact && isReserved && word === '[[') isTest = true
@@ -916,6 +920,7 @@ function lex(text: string, reading: Reading, source: ShellSource, depth: number,
     isBare = true
     isExpanding = false
     isDecoded = false
+    isLoose = false
     isEquals = false
     isGlobbing = false
   }
@@ -939,6 +944,7 @@ function lex(text: string, reading: Reading, source: ShellSource, depth: number,
         expanding,
         decoded,
         globbing,
+        loose,
         isTest: wasTest,
         ...(isPiped && last !== undefined ? { pipedFrom: last } : {}),
       }
@@ -961,6 +967,7 @@ function lex(text: string, reading: Reading, source: ShellSource, depth: number,
     expanding = []
     decoded = []
     globbing = []
+    loose = []
     start = -1
   }
   // A substitution's commands go in the list, and the outer word goes on.
@@ -1005,6 +1012,7 @@ function lex(text: string, reading: Reading, source: ShellSource, depth: number,
     // A `for ((…))` header is arithmetic, though its ; keep it from reading
     // as such below. It only sets the flag.
     if (c === '(' && next === '(' && (hasWord ? word : words.at(-1)) === 'for') reading.isArithmetic = true
+    if (c === '$' || c === '`' || (c === '\\' && (next === '$' || next === '`'))) isLoose = true
     if (c === '\\') {
       isBare = false
       if (next !== '\n') {
@@ -1026,6 +1034,7 @@ function lex(text: string, reading: Reading, source: ShellSource, depth: number,
     } else if (c === '"') {
       hasWord = true
       isBare = false
+      const open = i
       const nest: string[] = []
       for (i++; i < line.length && (line[i] !== '"' || nest.length > 0); i++) {
         const d = line[i] as string
@@ -1091,6 +1100,7 @@ function lex(text: string, reading: Reading, source: ShellSource, depth: number,
           redirects.push(...textual(d))
         }
       }
+      if (/[$`]/.test(line.slice(open, i))) isLoose = true
       if (i >= line.length) reading.unknowns.add('quote')
     } else if (c === '$' && next === '"') {
       // $"…" is bash's locale string: read as "…", which in practice it is.
@@ -1378,6 +1388,7 @@ function subcommandAt(name: string, args: readonly string[]): number {
 const EXPANDING = new WeakMap<ShellStatement, readonly number[]>()
 const DECODED = new WeakMap<ShellStatement, readonly number[]>()
 const GLOBBING = new WeakMap<ShellStatement, readonly number[]>()
+const LOOSE = new WeakMap<ShellStatement, readonly number[]>()
 const MARKED = new WeakMap<ShellStatement, readonly string[]>()
 
 // A statement from one lexed command, or undefined for one that holds nothing
@@ -1436,6 +1447,7 @@ function statementOf(raw: Raw, reading: Reading): ShellStatement | undefined {
   EXPANDING.set(statement, [...raw.expanding])
   DECODED.set(statement, [...raw.decoded])
   GLOBBING.set(statement, [...raw.globbing])
+  LOOSE.set(statement, [...raw.loose])
   MARKED.set(statement, marked.map(word => word.replaceAll(ESCAPED, '')))
   return statement
 }
@@ -1448,6 +1460,8 @@ export const isExpandedAt = (statement: ShellStatement, at: number): boolean => 
   if (marked === undefined || expanding === undefined) return /[$`]/.test(statement.words[at] ?? '')
   return expanding.includes(at) && isExpanded(marked[at] ?? '')
 }
+
+export const isLiteralAt = (statement: ShellStatement, at: number): boolean => LOOSE.get(statement)?.includes(at) === false
 
 export const decodedOf = (statement: ShellStatement): readonly number[] | undefined => DECODED.get(statement)
 

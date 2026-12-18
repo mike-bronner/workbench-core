@@ -9,7 +9,7 @@ import type { On } from 'claude-code'
 
 import type { WorkbenchShellStatement } from '../types'
 import { commandsOf as commitCommandsOf } from '../hooks/mods/commit-approval'
-import { WRAPPERS, cdOperandsOf, commandsOf, decodedOf, expandingOf, globbingOf, holdsGlob, isDirectoryAlias, movesFolder, parseShell, shellScriptOf } from '../hooks/mods/shell'
+import { WRAPPERS, cdOperandsOf, commandsOf, decodedOf, expandingOf, globbingOf, holdsGlob, isDirectoryAlias, isLiteralAt, movesFolder, parseShell, shellScriptOf } from '../hooks/mods/shell'
 import { bench, caller, start } from './bench'
 import { CAUGHT, LET_THROUGH, OVER_COUNTED } from './commit-corpus'
 import { commandsOf as oracleCommandsOf } from './oracle/commit-approval-77bb2f3'
@@ -1108,6 +1108,18 @@ describe('expandingOf: which words of a statement the shell expands', () => {
     expect(decoded('echo a\\\nb')).toEqual([])
     expect(decoded("A=\\x echo $'\\x41'")).toEqual([0, 2])
     expect(decodedOf({ ...(parseShell('echo x').statements[0] as WorkbenchShellStatement) })).toBeUndefined()
+  })
+
+  test('isLiteralAt holds for a word whose every $ and backtick stands in plain single quotes', () => {
+    const literal = (line: string) => {
+      const st = parseShell(line).statements.at(-1) as WorkbenchShellStatement
+      return st.words.map((_, at) => isLiteralAt(st, at))
+    }
+    expect(literal("echo 'a $x `y`' q='$id' plain 'it''s $z' \"no dollar\"")).toEqual([true, true, true, true, true, true])
+    expect(literal(`echo "$x" "\\$x" \\$x $x $'\\x24x' $"x" '$x'"$y" '$x'$y a\`b\` $(c) "\`d\`"`)).toEqual([true, false, false, false, false, false, false, false, false, false, false, false])
+    expect(literal("echo '$(x)' 'a`b`'")).toEqual([true, true, true])
+    expect(literal("echo \"'\"$x\"'\"")).toEqual([true, false])
+    expect(isLiteralAt({ ...(parseShell("echo 'x'").statements[0] as WorkbenchShellStatement) }, 1)).toBe(false)
   })
 
   test('globbingOf marks a word with an unquoted glob, brace or zsh pattern character, and nothing else', () => {

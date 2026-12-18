@@ -18,12 +18,13 @@ import {
   GREP_READS,
   GREP_WRITES,
   QUOTED_GIT,
-  QUOTED_RUNS,
   RELEASE_SEARCHES,
   REPORTED_SEARCH,
   RUNNER_PUSHES,
   SEARCH_BESIDE_RUNNER,
   SEARCH_THEN_ACTION,
+  SEND_LINE_RUNS,
+  SENT_TEXT_RUNS,
 } from './commit-guard-cases'
 import type { CommitLane } from './commit-guard-cases'
 import type { Kind } from './commit-guard-parity'
@@ -258,7 +259,7 @@ describe('the commit guard: each refusal names its rule', () => {
     expect(verdictOf('git push origin :feat', plain)).toBe(FORCE_REFUSAL)
     expect(verdictOf('gh pr merge 5', plain)).toBe(MERGE_REFUSAL)
     expect(verdictOf('git push', CALLERS['sub-agent'])).toBe(SUBAGENT_REFUSAL)
-    for (const line of ["bash -c 'git -C /repo merge fix/x'", "node -e \"require('child_process').execSync('git push')\"", 'env git push']) {
+    for (const line of ["bash -c 'git -C /repo merge fix/x'", "node -e 'run(\"git push\")'", 'env git push']) {
       expect([line, verdictOf(line, plain)]).toEqual([line, SUBAGENT_REFUSAL])
     }
   })
@@ -597,51 +598,123 @@ describe('the commit guard in the hooks module: each lane reaches it', () => {
   })
 })
 
-describe('the commit guard: text that only names a git command is data, and a runner of it is not', () => {
+describe('the commit guard: hc send text that a shell would not run as git is data', () => {
   const PLAIN_SUB_AGENT: Caller = { ...CALLERS['sub-agent'], isPlainFree: true }
+  const sentLine = (text: string) => `hc send t9w '${text}'`
+  const expectRefused = (line: string) => {
+    expect([line, verdictOf(line, CALLERS.main)]).toEqual([line, PLAIN_REFUSAL])
+    expect([line, verdictOf(line, CALLERS['sub-agent'])]).toEqual([line, SUBAGENT_REFUSAL])
+    expect([line, verdictOf(line, PLAIN_SUB_AGENT)]).toEqual([line, SUBAGENT_REFUSAL])
+    expect([line, verdictOf(line, CALLERS.pipeline)]).toEqual([line, PLAIN_REFUSAL])
+  }
+  const expectPasses = (line: string) => {
+    for (const lane of LANES) expect([line, lane, verdictOf(line, CALLERS[lane])]).toEqual([line, lane, undefined])
+    expect([line, verdictOf(line, PLAIN_SUB_AGENT)]).toEqual([line, undefined])
+  }
 
-  for (const line of QUOTED_GIT) {
-    test(`passes in every lane: ${JSON.stringify(line)}`, () => {
-      for (const lane of LANES) expect([lane, verdictOf(line, CALLERS[lane])]).toEqual([lane, undefined])
-      expect(verdictOf(line, PLAIN_SUB_AGENT)).toBeUndefined()
+  for (const [line, op] of QUOTED_GIT) {
+    test(`passes in every lane, and its ${op} is still read beside a runner: ${JSON.stringify(line)}`, () => {
+      expectPasses(line)
       expect([...findOps(parseShell(line), line).ops]).toEqual([])
       const besideRunner = `${line}; bash x.sh`
-      expect([...findOps(parseShell(besideRunner), besideRunner).ops].length).toBeGreaterThan(0)
+      expect([...findOps(parseShell(besideRunner), besideRunner).ops]).toEqual([op])
     })
   }
 
-  for (const line of [...QUOTED_RUNS, ...RUNNER_PUSHES]) {
-    test(`stays refused as before: ${JSON.stringify(line)}`, () => {
-      expect(verdictOf(line, CALLERS.main)).toBe(PLAIN_REFUSAL)
-      expect(verdictOf(line, CALLERS['sub-agent'])).toBe(SUBAGENT_REFUSAL)
-      expect(verdictOf(line, PLAIN_SUB_AGENT)).toBe(SUBAGENT_REFUSAL)
-      expect(verdictOf(line, CALLERS.pipeline)).toBe(PLAIN_REFUSAL)
+  for (const text of SENT_TEXT_RUNS) {
+    test(`text a shell would run as git is refused by the text check: ${JSON.stringify(text)}`, () => {
+      const line = sentLine(text)
+      const parse = parseShell(line)
+      expect([parse.unknowns, parse.statements.map(s => s.name)]).toEqual([[], ['hc']])
+      expectRefused(line)
     })
   }
 
-  test('a forced push that starts a line of hc send text is refused outright', () => {
-    for (const lane of LANES) expect(verdictOf('hc send t9w "git push --force"', CALLERS[lane])).toBe(FORCE_REFUSAL)
+  test('a merge or a forced push in the text gets its own refusal', () => {
+    expect(verdictOf(sentLine('gh pr merge 5'), CALLERS['sub-agent'])).toBe(MERGE_REFUSAL)
+    expect(verdictOf(sentLine('gh pr merge 5'), CALLERS.main)).toBe(PLAIN_REFUSAL)
+    for (const lane of LANES) expect(verdictOf(sentLine('git push --force'), CALLERS[lane])).toBe(FORCE_REFUSAL)
   })
+
+  for (const [line, twin] of SEND_LINE_RUNS) {
+    test(`a send the data form does not cover stays refused, and its plain twin passes: ${JSON.stringify(line)}`, () => {
+      expectRefused(line)
+      expectPasses(twin)
+    })
+  }
+
+  for (const line of RUNNER_PUSHES) {
+    test(`a runner beside or instead of the data form is judged as before: ${JSON.stringify(line)}`, () => {
+      expectRefused(line)
+    })
+  }
 
   test('the reported hc send runs in the hooks module, for a sub-agent and in the main loop', async ($, on) => {
     const b = bench(on)
     await $.session.start(start())
     await $.prompt.submit({ text: 'tell the peer', wait: false, origin: PERSON })
-    for (const line of QUOTED_GIT) {
+    for (const [line] of QUOTED_GIT) {
       expect(await refusalOf($, b, line, 'a1')).toBeUndefined()
       expect(await refusalOf($, b, line)).toBeUndefined()
     }
-    expect(await refusalOf($, b, 'hc send t9w "git push origin feat/x"', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
+    expect(await refusalOf($, b, sentLine('a | git push'), 'a1')).toBe(SUBAGENT_REFUSAL.deny)
+    expect(await refusalOf($, b, sentLine('Ran `git push` for you.'), 'a1')).toBe(SUBAGENT_REFUSAL.deny)
   })
+})
 
-  test('a sub-agent commits a message fed by one heredoc to -F - as a plain commit, and a heredoc that runs a push stays refused', async ($, on) => {
+describe('the commit guard: git commit -F - fed by one heredoc is a plain commit', () => {
+  const HEREDOC_COMMIT = "git commit -q -F - <<'EOF'\nfix: 🐛 Fix x.\n\nThe body names git push --force.\nEOF"
+
+  test('a sub-agent runs each plain spelling, and every other heredoc or here-string shape stays refused', async ($, on) => {
     const b = bench(on)
     await $.session.start(start())
     await $.prompt.submit({ text: 'delegate it', wait: false, origin: PERSON })
-    expect(await refusalOf($, b, "git commit -q -F - <<'EOF'\nfix: 🐛 Fix x.\n\nThe body names git push --force.\nEOF", 'a1')).toBeUndefined()
-    expect(await refusalOf($, b, "git commit --file=- <<'EOF'\nfix: 🐛 Fix x.\nEOF", 'a1')).toBeUndefined()
-    expect(await refusalOf($, b, 'git commit -F - <<EOF\nfix: 🐛 Fix x.\n$(git push)\nEOF', 'a1')).toBe(SUBAGENT_REFUSAL.deny)
-    expect(await refusalOf($, b, "git commit -m 'fix: 🐛 Fix x.' <<'EOF'\nx\nEOF", 'a1')).toBe(SUBAGENT_REFUSAL.deny)
+    for (const line of [
+      HEREDOC_COMMIT,
+      "git commit --file=- <<'EOF'\nfix: 🐛 Fix x.\nEOF",
+      "git commit --file - <<'EOF'\nfix: 🐛 Fix x.\nEOF",
+      "git commit -F - <<-'EOF'\n\tfix: 🐛 Fix x.\n\tEOF",
+    ]) {
+      expect([line, await refusalOf($, b, line, 'a1')]).toEqual([line, undefined])
+    }
+    for (const line of [
+      "git commit -F - <<'A' <<'B'\nfix: 🐛 Fix x.\nA\ny\nB",
+      "git commit -F - <<< 'fix: 🐛 Fix x.'",
+      'git commit -F - <<EOF\nfix: 🐛 Fix x.\n$(git push)\nEOF',
+      "git commit -m 'fix: 🐛 Fix x.' <<'EOF'\nx\nEOF",
+    ]) {
+      expect([line, await refusalOf($, b, line, 'a1')]).toEqual([line, SUBAGENT_REFUSAL.deny])
+    }
+    expect(await refusalOf($, b, "git commit -F - <<'EOF'\nfix: 🐛 Fix x.", 'a1')).toBeDefined()
     expect(await refusalOf($, b, "git commit -F - <<'EOF' | bash\ngit push\nEOF", 'a1')).toBeDefined()
+  })
+
+  test('the commit guard refuses an unterminated heredoc and a heredoc piped into bash with its exact text, in every lane', () => {
+    for (const line of ["git commit -F - <<'EOF'\nfix: 🐛 Fix x.", "git commit -F - <<'EOF' | bash\ngit push\nEOF"]) {
+      expect([line, verdictOf(line, CALLERS.main)?.deny]).toEqual([line, PLAIN_REFUSAL.deny])
+      expect([line, verdictOf(line, CALLERS['sub-agent'])?.deny]).toEqual([line, SUBAGENT_REFUSAL.deny])
+      expect([line, verdictOf(line, CALLERS.pipeline)?.deny]).toEqual([line, PLAIN_REFUSAL.deny])
+    }
+  })
+
+  test('the main loop runs it', async ($, on) => {
+    const b = bench(on)
+    await $.session.start(start())
+    await $.prompt.submit({ text: 'commit it', wait: false, origin: PERSON })
+    expect(await refusalOf($, b, HEREDOC_COMMIT)).toBeUndefined()
+  })
+
+  test('the pipeline runs it', async ($, on) => {
+    const b = bench(on, { env: { HOME, WORKBENCH_DEV_TEAM_PIPELINE: '1', CLAUDE_CODE_AGENT: 'watson' } })
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', branch: 'feature/12', originHead: 'main', originUrl: 'git@github.com:o/r.git', pushRemote: 'origin' }
+    await $.session.start(start(false))
+    await $.prompt.submit({ text: 'Item ID: 12', wait: false, origin: { kind: 'sdk' } })
+    expect(await refusalOf($, b, HEREDOC_COMMIT)).toBeUndefined()
+  })
+
+  test('the subject check judges a -m subject and leaves a -F message unjudged, from a heredoc as from a file', () => {
+    expect(subjectVerdict(parseShell("git commit -m 'bad subject'"))).toBeDefined()
+    expect(subjectVerdict(parseShell("git commit -F - <<'EOF'\nbad subject\nEOF"))).toBeUndefined()
+    expect(subjectVerdict(parseShell('git commit -F msg.txt'))).toBeUndefined()
   })
 })

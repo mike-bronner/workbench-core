@@ -223,9 +223,13 @@ const isCommandWord = (words: readonly string[], i: number): boolean =>
   words.slice(0, i).every(word => ASSIGNMENT.test(word) || WRAPPER_WORDS.has(nameOf(word)) || word.startsWith('-'))
 
 const CHILD_SHELL_START = /[|&(`]|<</
+const COMPOUND_START = /(?:^|[\s;&|])(?:\{|do|then|else|elif|if|while|until|for|case|select|function)(?=[\s;]|$)/
 
 function hereCount(line: string, isCompat: boolean): number {
-  const cut = line.replace(/\|\||&&|[<>]&|&>/g, pair => ' '.repeat(pair.length)).search(CHILD_SHELL_START)
+  const masked = line.replace(/\|\||&&|[<>]&|&>/g, pair => ' '.repeat(pair.length))
+  const child = masked.search(CHILD_SHELL_START)
+  const compound = masked.search(COMPOUND_START)
+  const cut = child === -1 || compound === -1 ? child : Math.min(child, compound)
   // FROZEN compat branch: delete only, once the bash/zsh check retires compat.
   return cut === -1 ? Infinity : Math.max(0, commandsOf(line.slice(0, cut), isCompat).length - 1)
 }

@@ -101,7 +101,21 @@ describe('the push gate in a real linked worktree, from git answers recorded the
   test('a cd before a pipe places the line, and a cd inside the pipe or behind & does not', () => {
     expect(readLine(REPORTED).dir).toEqual([LINKED])
     expect(readLine(`cd ${LINKED} && git push 2>&1 | tail -3`).dir).toEqual([LINKED])
-    for (const line of [`cd ${LINKED} | true; git push`, `true | cd ${LINKED}; git push`, `cd ${LINKED} & git push`, `(cd ${LINKED}); git push`, `git status | cd ${LINKED}; git push`]) {
+    for (const line of [
+      `cd ${LINKED} | true; git push`,
+      `true | cd ${LINKED}; git push`,
+      `cd ${LINKED} & git push`,
+      `(cd ${LINKED}); git push`,
+      `git status | cd ${LINKED}; git push`,
+      'cd /a; cd /b | true; git push',
+      'cd /a; cd /b & git push',
+      'cd /x; (git push)',
+      '{ echo x; cd /other; true; } | cat; git push',
+      'for i in 1; do true; cd /other; true; done | cat; git push',
+      '{ true; cd /x; true; } & git push',
+      'if true; then true; cd /other; true; fi | cat; git push',
+      'while true; do cd /other; break; done & git push',
+    ]) {
       expect([line, readLine(line).dir]).toEqual([line, null])
     }
   })

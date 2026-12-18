@@ -1,5 +1,5 @@
 import type { WorkbenchCallerLane as CallerLane, WorkbenchShellParse as ShellParse, WorkbenchShellStatement as Statement, WorkbenchShellUnknown } from '../../types'
-import { expandingOf } from './shell'
+import { expandingOf, isExpandedAt } from './shell'
 
 export type Caller = { lane: CallerLane | undefined; isUnattended: boolean; isPlainFree?: boolean }
 
@@ -289,6 +289,74 @@ function isEditOnly(s: Statement): boolean {
   return !pending && scripts.length > 0 && scripts.every(script => substitutionsOnly(script, program))
 }
 
+const PERL_RUNS = /`|\b(?:system|exec|qx|readpipe|open|pipe|fork|eval|do|require|use|syscall|goto|CORE|IPC|Shell|POSIX)\b|&\s*[{$]|[/|#!}]\s*[a-z]*e[a-z]*\b/
+const NODE_RUNS = /child_process|\b(?:exec|spawn|fork)|\b(?:binding|_linkedBinding|dlopen|eval|Function|import|vm|Worker|worker_threads|inspector|wasi)\b|\bprocess\s*\[|\brequire\s*\((?!\s*(['"])[^'"`$+]*\1\s*\))/
+const NODE_EVAL: ReadonlySet<string> = new Set(['-e', '--eval', '-p', '--print', '-pe'])
+const HC_SEND_FLAGS: ReadonlySet<string> = new Set(['--force', '--json', '--wait'])
+const HC_SEND_VALUES: ReadonlySet<string> = new Set(['--if', '--timeout'])
+const SHELL_RUNNERS = 'sudo|env|eval|exec|xargs|command|nohup|time|timeout|bash|sh|zsh|ssh'
+const RUNS_TEXT = new RegExp(
+  `(?:^|&&|\\|\\||;)[ \\t]*(?:(?:${SHELL_RUNNERS})(?![A-Za-z0-9_.-])[^;&|\\n]*?(?<![A-Za-z0-9_.-]))?(?:${GIT_OP}|${MERGE_OP})`,
+  'm',
+)
+
+function codeOf(s: Statement): { code: string[]; operands: string[] } | undefined {
+  const code: string[] = []
+  let at = 0
+  if (s.name === 'node') {
+    if (!NODE_EVAL.has(s.args[0] ?? '') || s.args[1] === undefined) return undefined
+    code.push(s.args[1])
+    at = 2
+  } else {
+    for (; at < s.args.length; at++) {
+      const arg = s.args[at] ?? ''
+      if (arg === '--') {
+        at++
+        break
+      }
+      if (!arg.startsWith('-')) break
+      if (arg === '-' || !PERL_OPTION.test(arg)) return undefined
+      if (arg.startsWith('-i') || !/[eE]$/.test(arg)) continue
+      const script = s.args[++at]
+      if (script === undefined) return undefined
+      code.push(script)
+    }
+  }
+  return code.length === 0 ? undefined : { code, operands: s.args.slice(at) }
+}
+
+function sendsText(args: readonly string[]): string | undefined {
+  const positionals: string[] = []
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    if (arg === '--') {
+      positionals.push(...args.slice(i + 1))
+      break
+    }
+    if (HC_SEND_FLAGS.has(arg) || [...HC_SEND_VALUES].some(o => arg.startsWith(`${o}=`))) continue
+    if (HC_SEND_VALUES.has(arg)) i++
+    else if (arg.startsWith('-')) return undefined
+    else positionals.push(arg)
+  }
+  return args[0] === 'send' && positionals.length === 2 ? positionals[1] : undefined
+}
+
+function quotesOnly(s: Statement): boolean {
+  const isPlainWords =
+    s.wrappers.length === 0 && s.isPlaced && s.escaped.length === 0 && s.heredocs.length === 0 && s.words[s.nameAt] === s.name &&
+    !s.words.some((_, at) => isExpandedAt(s, at))
+  if (!isPlainWords) return false
+  if (s.name === 'hc') {
+    const text = sendsText(s.args)
+    return text !== undefined && !RUNS_TEXT.test(text)
+  }
+  if (s.name !== 'perl' && s.name !== 'node') return false
+  const read = codeOf(s)
+  if (read === undefined) return false
+  const runs = s.name === 'perl' ? PERL_RUNS : NODE_RUNS
+  return !read.code.some(code => runs.test(code)) && !read.operands.some(arg => (s.name === 'perl' ? arg.includes('|') : arg.startsWith('-')))
+}
+
 type Read = { ops: Op[]; isForce: boolean; isHidden: boolean; code: string[]; isUnread: boolean }
 
 function readGit(s: Statement): Read {
@@ -410,7 +478,7 @@ export function findOps(parse: ShellParse, line: string): Found {
       if (LOOSE.test(s.words.join(' '))) add(all.filter(op => new RegExp(op, 'i').test(s.words.join(' '))), true)
       continue
     }
-    if (isReader(s)) {
+    if (isReader(s) || quotesOnly(s)) {
       readerText.push(...s.args, ...s.assignments, ...heredocs)
     } else if (isPrintingSed(s) || readsOnly(s)) {
       hasRunner = true
@@ -430,7 +498,7 @@ export function findOps(parse: ShellParse, line: string): Found {
 }
 
 const READS =
-  'A command that only reads or quotes these words, such as git log --grep, a grep, rg or sed -n for them, or a heredoc of notes, is not refused here. The code of a program such as node -e or python3 -c is refused when it names them, even in a quote, because the guard cannot tell a quote there from a call. Read or count that text with grep or the Read tool. If any other read was refused, report it as a guard defect, and use the Read tool for the file meanwhile.'
+  'A command that only reads or quotes these words, such as git log --grep, a grep, rg or sed -n for them, or a heredoc of notes, is not refused here. Nor is a plain hc send whose text starts no line with a git or gh command, or node -e or perl -e code that can run no program. Other program code, such as python3 -c, is refused when it names them, even in a quote, because the guard cannot tell a quote there from a call. Read or count that text with grep or the Read tool. If any other read was refused, report it as a guard defect, and use the Read tool for the file meanwhile.'
 
 const refusal = (line: string, why: string): Refusal => ({ deny: `🛑 Blocked: ${line}\n\nCommit guard (workbench-core). ${why}` })
 
@@ -451,7 +519,7 @@ export const SUBAGENT_REFUSAL = refusal(
 
 export const PLAIN_REFUSAL = refusal(
   'run the commit, push, or merge as a plain line, so the gates can read it.',
-  'The gates and the permission rules read a plain git or gh line, and they miss one behind a wrapper such as env or sudo, a leading NAME=value, bash -c, eval, a substitution, a path, an escape, or an alias, and one inside a program or a line the guard cannot read. Run it as git commit …, git push …, or gh pr merge …, with git -C <dir> for a directory and git -c <key>=<value> for configuration. Drop a variable prefix such as HUSKY=0. If the line only quotes these words in the code of a program such as node -e, the guard cannot tell that from a call either. Read or count that text with grep or the Read tool.',
+  'The gates and the permission rules read a plain git or gh line, and they miss one behind a wrapper such as env or sudo, a leading NAME=value, bash -c, eval, a substitution, a path, an escape, or an alias, and one inside a program or a line the guard cannot read. Run it as git commit …, git push …, or gh pr merge …, with git -C <dir> for a directory and git -c <key>=<value> for configuration. Drop a variable prefix such as HUSKY=0. If the line only quotes these words in the code of a program such as python3 -c, or in node -e or perl -e code that can run a program, the guard cannot tell that from a call either. Read or count that text with grep or the Read tool.',
 )
 
 export const BUILT_REFUSAL = refusal(

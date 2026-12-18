@@ -1732,9 +1732,17 @@ const PR_MERGE_FLAGS = /^(--(merge|squash|rebase|delete-branch)|-[msrd])$/
 const isPlainPrMerge = (args: readonly string[]): boolean =>
   args.filter(arg => /^\d+$/.test(arg)).length <= 1 && args.every(arg => /^\d+$/.test(arg) || PR_MERGE_FLAGS.test(arg))
 
+const isHeredocMessage = (st: ShellStatement): boolean => {
+  const [heredoc, ...more] = st.heredocs
+  const rest = st.args.slice(st.subcommandAt + 1)
+  const readsStdin = rest.some((word, i) => ((word === '-F' || word === '--file') && rest[i + 1] === '-') || word === '--file=-')
+  return st.name === 'git' && st.args[st.subcommandAt] === 'commit' && readsStdin && heredoc !== undefined && more.length === 0 && !heredoc.feedsShell && heredoc.isTerminated
+}
+
 const callOf = (st: ShellStatement): RequestedCall | undefined => {
+  const isMessage = isHeredocMessage(st)
   const isPlain =
-    st.depth === 0 && st.nameAt === 0 && st.isPlaced && st.escaped.length === 0 && st.redirects.every(r => !r.isReal) && st.heredocs.length === 0 && !st.words.some((_, at) => isExpandedAt(st, at))
+    st.depth === 0 && st.nameAt === 0 && st.isPlaced && st.escaped.length === 0 && st.redirects.every(r => !r.isReal || (isMessage && /^<<-?$/.test(r.op))) && (st.heredocs.length === 0 || isMessage) && !st.words.some((_, at) => isExpandedAt(st, at))
   if (!isPlain) return undefined
   if (st.name === 'gh') {
     const [group, verb] = st.args

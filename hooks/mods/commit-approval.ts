@@ -153,6 +153,12 @@ export const branchRefusal = (action: string, seen: string, now: string): string
   'picked, so this pick is used up. Ask the question again, and name the branch ' +
   'HEAD is on now.'
 
+export const unplacedRefusal = (action: string): string =>
+  `This ${action} was refused: the gate cannot tell which directory the line runs in, ` +
+  'such as after a cd inside a pipeline, a subshell or behind &, so it cannot read the branch. ' +
+  'A pick approves only the branch HEAD held when Mike picked, so this pick is used up. ' +
+  'Run the line as git -C <absolute path>, with no cd, and ask him again.'
+
 export const AGENT_RELEASE_REFUSAL =
   'This release was refused: a sub-agent, a -p run, the pipeline and an --agent ' +
   'run cannot ask Mike, so none of them releases. A gh release command, releases ' +
@@ -216,13 +222,13 @@ const isPlaceAt = (words: readonly string[], j: number): boolean =>
 const isCommandWord = (words: readonly string[], i: number): boolean =>
   words.slice(0, i).every(word => ASSIGNMENT.test(word) || WRAPPER_WORDS.has(nameOf(word)) || word.startsWith('-'))
 
-// Whether every command of a line runs in this shell, one after another: no
-// pipe and no lone & (bash runs those stages in a child, and zsh runs the
-// last one here), and no ( or backtick, which may open a subshell or a
-// substitution, and no heredoc, whose body may feed a child shell. A | or &
-// inside quotes counts too, which only costs a recorded cd.
-const isSimpleLine = (line: string): boolean =>
-  !/[(`]/.test(line) && !line.includes('<<') && !/[|&]/.test(line.replace(/\|\||&&|[<>]&|&>/g, ''))
+const CHILD_SHELL_START = /[|&(`]|<</
+
+function hereCount(line: string, isCompat: boolean): number {
+  const cut = line.replace(/\|\||&&|[<>]&|&>/g, pair => ' '.repeat(pair.length)).search(CHILD_SHELL_START)
+  // FROZEN compat branch: delete only, once the bash/zsh check retires compat.
+  return cut === -1 ? Infinity : Math.max(0, commandsOf(line.slice(0, cut), isCompat).length - 1)
+}
 
 const BOTH: Writes = { commits: 1, pushes: 1 }
 
@@ -252,9 +258,7 @@ function found(walk: Walk, writes: Writes, steps: string[], args: readonly strin
 }
 
 // One simple command, behind any wrapper, assignment, shell script or global
-// option. `isHere` says the command surely runs in this shell, in order: its
-// line is simple (isSimpleLine) and not inside a shell -c script. eval keeps
-// it, as eval runs in this shell.
+// option.
 function walkCommand(words: readonly string[], depth: number, isHere: boolean, walk: Walk): void {
   // GIT_DIR or GIT_WORK_TREE, as a prefix, through env, or exported, points
   // git elsewhere for this command or for the rest of the line.
@@ -364,11 +368,10 @@ function walkLine(line: string, depth: number, isHere: boolean, walk: Walk): voi
     found(walk, BOTH, [UNKNOWN])
     return
   }
-  const isHereLine = isHere && isSimpleLine(line)
   // FROZEN compat branch: delete only, once the bash/zsh check retires compat.
-  const certain = certainCount(line, walk.isCompat)
+  const certain = Math.min(certainCount(line, walk.isCompat), hereCount(line, walk.isCompat))
   // FROZEN compat branch: delete only, once the bash/zsh check retires compat.
-  commandsOf(line, walk.isCompat).forEach((words, at) => walkCommand(words, depth, isHereLine && at < certain, walk))
+  commandsOf(line, walk.isCompat).forEach((words, at) => walkCommand(words, depth, isHere && at < certain, walk))
 }
 
 // Whether a cd target may resolve through CDPATH: a relative path that does
@@ -645,11 +648,14 @@ export const refOf = (branch: string | undefined, sha: string | undefined): stri
 
 const shownRef = (ref: string | undefined, what: string): string => (ref === undefined ? what : ref.replace(/^refs\/heads\//, ''))
 
+const pickNameOf = (pick: Pick): string => (pick.action === 'rewrite' ? rewriteNameOf(rewriteKindsOf(pick.line ?? '')) : GATED_NAMES[pick.action])
+
+export const unplacedBindingRefusalOf = (pick: Pick): string => unplacedRefusal(pickNameOf(pick))
+
 export function bindingRefusalOf(pick: Pick, top: string | undefined, ref: string | undefined): string | undefined {
   const seen = top === undefined ? undefined : pick.heads.find(head => head.top === top)
   if (seen !== undefined && ref !== undefined && seen.ref === ref) return undefined
-  const action = pick.action === 'rewrite' ? rewriteNameOf(rewriteKindsOf(pick.line ?? '')) : GATED_NAMES[pick.action]
-  return branchRefusal(action, shownRef(seen?.ref, 'a branch the gate could not read'), shownRef(ref, 'a branch the gate cannot read'))
+  return branchRefusal(pickNameOf(pick), shownRef(seen?.ref, 'a branch the gate could not read'), shownRef(ref, 'a branch the gate cannot read'))
 }
 
 const SHELL_ALIAS = '!'

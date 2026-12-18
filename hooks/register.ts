@@ -149,6 +149,7 @@ import {
   approvalAfter,
   askRefusalOf,
   bindingRefusalOf,
+  unplacedBindingRefusalOf,
   catchUpsOf,
   pullRebasesOf,
   REBASE_OFF_VALUES,
@@ -1045,7 +1046,7 @@ async function headsAt($: EngineInterface): Promise<Head[]> {
 }
 
 async function bindingRefusal($: EngineInterface, pick: Pick, dir: string | undefined): Promise<string | undefined> {
-  if (dir === undefined) return bindingRefusalOf(pick, undefined, undefined)
+  if (dir === undefined) return unplacedBindingRefusalOf(pick)
   const top = await gitOut($, dir, ['rev-parse', '--show-toplevel'])
   const ref = refOf(await gitOut($, dir, ['symbolic-ref', '-q', 'HEAD']), await gitOut($, dir, ['rev-parse', '--verify', '--quiet', 'HEAD']))
   return bindingRefusalOf(pick, top, ref)

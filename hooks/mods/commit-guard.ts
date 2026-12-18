@@ -291,19 +291,22 @@ function isEditOnly(s: Statement): boolean {
 
 const HC_SEND_FLAGS: ReadonlySet<string> = new Set(['--force', '--json', '--wait'])
 const HC_SEND_VALUES: ReadonlySet<string> = new Set(['--if', '--timeout'])
-const TEXT_KEYWORDS: ReadonlySet<string> = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', '!', 'coproc', 'case', 'in'])
+const TEXT_KEYWORDS: ReadonlySet<string> = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', 'coproc', 'case', 'in'])
 const TEXT_RUNNERS: ReadonlySet<string> = new Set([
   'sudo', 'doas', 'su', 'runuser', 'env', 'eval', 'exec', 'xargs', 'command', 'builtin', 'noglob', 'nohup', 'time', 'timeout', 'nice', 'ionice',
   'stdbuf', 'chrt', 'taskset', 'caffeinate', 'setsid', 'flock', 'unbuffer', 'watch', 'script', 'ssh', 'parallel', 'find', 'bash', 'sh', 'zsh',
-  'dash', 'ksh', 'mksh', 'fish', 'csh', 'tcsh', 'busybox',
+  'dash', 'ksh', 'mksh', 'fish', 'csh', 'tcsh', 'busybox', 'xcrun', 'arch', 'op', 'direnv', 'mise', 'asdf', 'nix-shell', 'dotenv',
+  'aws-vault', 'bundle', 'pnpm', 'npx',
 ])
 const TEXT_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/
+const TEXT_REDIRECT = /^\d*[<>]/
+const TEXT_TARGETED = /^\d*[<>]+[&|]?$/
 const commandWordOf = (word: string): string => (word.replace(/^['"\\]+|['"]+$/g, '').split('/').pop() ?? '').toLowerCase()
 
 const runsAsShell = (text: string): boolean =>
-  text.split(/[\n;&|(){}`]|\$\(/).some(segment => {
+  text.split(/[\n\r;&|(){}`]|\$\(/).some(segment => {
     const words = segment.trim().split(/\s+/)
-    const at = words.findIndex(word => !TEXT_KEYWORDS.has(word) && !TEXT_ASSIGNMENT.test(word))
+    const at = words.findIndex((word, i) => !TEXT_KEYWORDS.has(word) && !TEXT_ASSIGNMENT.test(word) && !TEXT_REDIRECT.test(word) && !TEXT_TARGETED.test(words[i - 1] ?? ''))
     const command = commandWordOf(words[at] ?? '')
     return (command === 'git' || command === 'gh' || TEXT_RUNNERS.has(command)) && MENTION.test(segment)
   })

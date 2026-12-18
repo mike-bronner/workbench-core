@@ -380,6 +380,23 @@ export const SENT_TEXT_RUNS: readonly string[] = [
   'ksh -c "git push"',
   '/usr/bin/git push',
   '\\git push',
+  '2>/dev/null git push',
+  '>log git push',
+  '> log git push',
+  'time -p git push',
+  'Done.\rgit push',
+  'xcrun git push',
+  'arch -arm64 git push',
+  'op run -- git push',
+  'direnv exec . git push',
+  'mise exec -- git push',
+  'asdf exec git push',
+  'nix-shell --run "git push"',
+  'dotenv -- git push',
+  'aws-vault exec x -- git push',
+  'bundle exec git push',
+  'pnpm exec git push',
+  'npx git push',
 ]
 
 export const SEND_LINE_RUNS: readonly (readonly [string, string])[] = [

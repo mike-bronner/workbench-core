@@ -413,6 +413,17 @@ describe("a worktree of another clone that this session's ledger entry records",
     })
   }
 
+  for (const [name, git] of [
+    ['a submodule', '/src/super/.git/modules/other'],
+    ['a clone with a separate git folder', '/store/other.git'],
+  ] as const) {
+    test(`${name} is a clone from its main checkout, so a dispatch into its recorded tree goes through`, async ($, on) => {
+      const repos = { ...OUT_REPOS, [CLONE]: { top: CLONE, common: git }, [TREE]: { top: TREE, common: git, gitDir: `${git}/worktrees/pr-1` } }
+      const b = await reviewer($, on, [review()], { repos, dirs: { [git]: git } })
+      expect(await dispatch($, b, agent(brief(TREE)))).toEqual({ deny: undefined, isReached: true })
+    })
+  }
+
   test('a tree whose entry this session marked removed grants nothing', async ($, on) => {
     const b = await reviewer($, on, [review({ worktree: null })])
     expect((await dispatch($, b, agent(brief(TREE)))).deny).toContain(NONE)

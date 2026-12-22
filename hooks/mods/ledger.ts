@@ -60,6 +60,7 @@ export type LedgerFacts = {
   rootProblem: string | undefined
   start?: string | undefined
   cloneProblem?: string | undefined
+  repoMatch?: 'same' | 'other' | 'unread'
   deletes?: DeleteJudgment
 }
 
@@ -72,7 +73,7 @@ export const LEDGER_RULES =
   'A database line may also carry -h, -p, -U and -w, and psql -d. A drop must carry the same -h, -p and -U as the create. ' +
   `A worktree line may also carry exactly -c ${HOOKS_OFF} beside its -C, once, in either order, so no hook the repository ships runs. ` +
   'Create the worktree first: its unit database name is reserved with it. ' +
-  'The main session may also add and remove a unit of another local clone, with git -C <absolute clone path> on both lines. The path must be the main checkout of the clone, not a linked worktree or a subfolder, and <project> is then the name of that clone\'s folder. ' +
+  'The main session may also add and remove a unit of another local clone, with git -C <absolute clone path> on both lines. The path must be the main checkout of a repository other than the session\'s project, not a linked worktree or a subfolder, and <project> is then the name of that clone\'s folder. A submodule or a clone with a separate git folder counts when the path is its main checkout. ' +
   'The guard reserves no test database for a unit of another clone. ' +
   'A session creates a unit database, removes a unit worktree or drops a unit database only for a unit it recorded itself in the provisioning ledger. Mike cleans up the units of other sessions. ' +
   'Once a unit a session recorded has landed, that session tears it down itself, without asking Mike: it removes the worktree, deletes the branch with git branch -D, then drops the database if it created one. ' +
@@ -410,8 +411,16 @@ export function ledgerPlanOf(command: LedgerCommand, facts: LedgerFacts, read: L
     const isOutside = owner !== facts.project
     const root = facts.home === undefined ? ROOT_FORM : rootOf(facts.home, owner)
     const rootName = isOutside ? `the worktree root of the clone ${owner}` : "this project's worktree root"
+    if (isOutside && facts.repoMatch !== 'other') {
+      return refusal(
+        facts.repoMatch === 'same'
+          ? `this git worktree ${command.kind} names ${dir}, which is in the session's own repository, so it is no unit of another clone`
+          : `the guard cannot read whether ${dir} is in the session's own repository, so it cannot tell whether this is a unit of another clone`,
+        `For a unit of this project, run it as git -C ${facts.project} worktree ${command.kind} ...`,
+      )
+    }
     if (isOutside && command.kind === 'add' && facts.cloneProblem !== undefined) {
-      return refusal(facts.cloneProblem, 'Name the main checkout of the clone with git -C: the folder whose own .git holds the repository.')
+      return refusal(facts.cloneProblem, 'Name the main checkout of the clone with git -C: the top folder that git worktree list shows first for it.')
     }
     if (facts.rootProblem !== undefined) return refusal(facts.rootProblem, 'Point the root link at one of those roots, or ask Mike.')
     if (command.kind === 'add') {

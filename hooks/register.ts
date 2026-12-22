@@ -2046,6 +2046,20 @@ async function cloneProblemOf($: EngineInterface, clone: string): Promise<string
   return gitDir === common ? undefined : `${clone} is a linked worktree of the repository at ${common}, not the main checkout of a clone`
 }
 
+async function commonReadOf($: EngineInterface, dir: string): Promise<string | null | undefined> {
+  const read = await quietGitOf($, dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'])
+  if (read === undefined) return undefined
+  const common = read.stdout.split('\n')[1] ?? ''
+  if (read.exitCode !== 0 || !common.startsWith('/')) return null
+  return (await answerFact($, dirKey(common))) ?? common
+}
+
+async function repoMatchOf($: EngineInterface, dir: string, project: string): Promise<'same' | 'other' | 'unread'> {
+  const [theirs, own] = [await commonReadOf($, dir), await commonReadOf($, project)]
+  if (theirs === undefined || own === undefined) return 'unread'
+  return theirs !== null && theirs === own ? 'same' : 'other'
+}
+
 async function deleteFactsOf($: EngineInterface, entries: readonly LedgerEntry[], home: string | undefined, session: string): Promise<DeleteFact[]> {
   const facts: DeleteFact[] = []
   for (const entry of entries) {
@@ -2123,10 +2137,11 @@ async function ledgerCall($: EngineInterface, e: { command: string; agentId?: st
   }
   const rootProblem = isTreeLine ? await rootProblemOf($, home, owner) : undefined
   const isAdd = command.kind === 'add' && lane === 'main'
+  const repoMatch = isTreeLine && lane === 'main' && isOutside ? await repoMatchOf($, owner, project) : undefined
   const cloneProblem = isAdd && isOutside ? await cloneProblemOf($, owner) : undefined
   const startArgs = command.kind === 'add' ? ['rev-parse', '--verify', '-q', `${command.base ?? 'HEAD'}^{commit}`] : []
   const start = !isAdd || cloneProblem !== undefined ? undefined : isOutside ? await quietGitOf($, owner, startArgs).then(out => (out?.exitCode === 0 ? out.stdout.trim() || undefined : undefined)) : await gitOut($, project, startArgs)
-  const facts = { lane, home, project, cwd, session: await $.session.id(), now: await $.clock.now(), isPathTaken, isRealTree, database, names, rootProblem, start, cloneProblem }
+  const facts = { lane, home, project, cwd, session: await $.session.id(), now: await $.clock.now(), isPathTaken, isRealTree, database, names, rootProblem, start, cloneProblem, repoMatch }
   const plan = ledgerPlanOf(command, facts, read, path)
   if (plan === 'pass') return next(e as never)
   if ('deny' in plan) return plan

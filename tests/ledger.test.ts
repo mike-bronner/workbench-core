@@ -1332,7 +1332,7 @@ const OUT_DELETE = `${OUT_GIT} branch -D review/1`
 const CHECKOUT_READ = 'rev-parse --path-format=absolute --show-toplevel --absolute-git-dir --git-common-dir'
 const REPO_READ = 'rev-parse --path-format=absolute --show-toplevel --git-common-dir'
 
-type Clone = { top?: string; gitDir?: string; common?: string; base?: string | null; tip?: string | null; tips?: Record<string, string>; status?: string | null }
+type Clone = { top?: string; gitDir?: string; common?: string; base?: string | null; tip?: string | null; tips?: Record<string, string>; status?: string | null; isUnreadable?: boolean }
 type Outside = World & { clones: Record<string, Clone>; quiet: string[][] }
 
 const commonOf = (clones: Record<string, Clone>, dir: string): string | undefined => {
@@ -1352,6 +1352,7 @@ function outsideGit(clones: Record<string, Clone>, quiet: string[][]): Run {
     const dir = argv[2] as string
     const verb = argv.slice(5).join(' ')
     const clone = clones[dir]
+    if (clone?.isUnreadable) throw new Error('git timed out')
     if (verb === CHECKOUT_READ) return clone === undefined ? { exitCode: 128, stdout: '' } : { exitCode: 0, stdout: `${clone.top ?? dir}\n${clone.gitDir ?? `${dir}/.git`}\n${clone.common ?? `${dir}/.git`}\n` }
     if (verb === REPO_READ) {
       const common = commonOf(clones, dir)
@@ -1399,7 +1400,7 @@ describe('a unit of another local clone: the add', () => {
   test('an add with no hooks option is accepted too, and the guard still reads the clone with hooks off', async ($, on) => {
     const b = await outside($, on)
     expect((await bash($, b, `git -C ${CLONE} worktree add -b review/1 ${OUT_TREE} abc123`)).reached).toBe(true)
-    expect(b.quiet.map(argv => argv.slice(5).join(' '))).toEqual([CHECKOUT_READ, 'rev-parse --verify -q abc123^{commit}'])
+    expect(b.quiet.map(argv => `${argv[2]} ${argv.slice(5).join(' ')}`)).toEqual([`${CLONE} ${REPO_READ}`, `/repo ${REPO_READ}`, `${CLONE} ${CHECKOUT_READ}`, `${CLONE} rev-parse --verify -q abc123^{commit}`])
   })
 
   for (const [name, clone, why] of [
@@ -1475,10 +1476,12 @@ describe('every git read in another clone or its tree runs with hooks off', () =
     expect([...new Set(plain)]).toEqual([`${CLONE} rev-parse --path-format=absolute --git-common-dir`])
     expect(there.filter(argv => argv[3] === '-c').map(argv => argv.slice(5, 7).join(' '))).toEqual([
       'rev-parse --path-format=absolute',
+      'rev-parse --path-format=absolute',
       'rev-parse --verify',
       'rev-parse --path-format=absolute',
       'rev-parse --verify',
       'status --porcelain',
+      'rev-parse --path-format=absolute',
     ])
   })
 })
@@ -1569,6 +1572,85 @@ describe('a unit of another local clone: the removal', () => {
     expectRefused(answer)
     expect(answer.deny).toContain(`the worktree root ${OUT_ROOT} resolves to ${HOME}/Developer, outside the allowed roots`)
   })
+})
+
+describe("the session's own repository is never recorded as another clone", () => {
+  const SUBFOLDER = '/repo/src'
+  const ALIAS = '/alias/repo'
+  const OWN: Record<string, Clone> = { [CLONE]: { base: 'c9', tip: 'c9' }, [SUBFOLDER]: { top: '/repo', common: '/repo/.git', base: 'c9' }, [ALIAS]: { top: '/repo', common: '/repo/.git', base: 'c9' } }
+
+  for (const dir of [SUBFOLDER, ALIAS]) {
+    for (const verb of ['add -b review/1', 'remove']) {
+      test(`a worktree ${verb} that names the project as ${dir} is refused, records nothing and says how to run it`, async ($, on) => {
+        const b = await outside($, on, OWN)
+        seed(b, [entry({ session: SID })])
+        const answer = await bash($, b, `git -C ${dir} worktree ${verb} ${TREE}`)
+        expectRefused(answer)
+        expect(answer.deny).toContain(`names ${dir}, which is in the session's own repository, so it is no unit of another clone`)
+        expect(answer.deny).toContain(`For a unit of this project, run it as git -C /repo worktree ${verb.split(' ')[0]} ...`)
+        expect(entries(b)).toEqual([entry({ session: SID })])
+      })
+    }
+  }
+
+  test('a session in a linked worktree that names the main checkout is refused, and told to name its own folder', async ($, on) => {
+    const b = await outside($, on, { '/wt': { top: '/wt', gitDir: '/repo/.git/worktrees/wt', common: '/repo/.git' }, '/repo': {} })
+    b.root = '/wt'
+    b.cwd = '/wt'
+    for (const verb of ['add -b review/1', 'remove']) {
+      const answer = await bash($, b, `git -C /repo worktree ${verb} ${TREE}`)
+      expectRefused(answer)
+      expect(answer.deny).toContain("names /repo, which is in the session's own repository")
+      expect(answer.deny).toContain(`run it as git -C /wt worktree ${verb.split(' ')[0]} ...`)
+    }
+    expect(b.files.has(LEDGER)).toBe(false)
+  })
+
+  test('a clone whose repository the guard cannot read is refused, because it may be the project', async ($, on) => {
+    const b = await outside($, on, { [CLONE]: { base: 'c9', isUnreadable: true } })
+    seed(b, [review()])
+    for (const line of [`git -C ${CLONE} worktree add -b review/2 ${OUT_ROOT}/pr-2 abc123`, `git -C ${CLONE} worktree remove ${OUT_TREE}`]) {
+      const answer = await bash($, b, line)
+      expectRefused(answer)
+      expect(answer.deny).toContain(`the guard cannot read whether ${CLONE} is in the session's own repository`)
+    }
+    expect(entries(b)).toEqual([review()])
+  })
+
+  test('another clone still reads as another clone beside these checks', async ($, on) => {
+    const b = await outside($, on, OWN)
+    expect((await bash($, b, `git -C ${CLONE} worktree add -b review/1 ${OUT_TREE} abc123`)).reached).toBe(true)
+    expect(entries(b).map(e => [e.project, e.database])).toEqual([[CLONE, '']])
+  })
+})
+
+describe('a submodule and a clone with a separate git folder count as local clones from their main checkout', () => {
+  const CLONES: [string, string, string][] = [
+    ['a submodule', '/src/super/sub', '/src/super/.git/modules/sub'],
+    ['a clone with a separate git folder', '/src/sep', '/store/sep.git'],
+  ]
+  for (const [name, dir, git] of CLONES) {
+    const root = `${HOME}/Developer/worktrees/${dir.slice(dir.lastIndexOf('/') + 1)}`
+    test(`${name}: the add, the removal and the branch delete run, and the ledger records the clone`, async ($, on) => {
+      const b = await outside($, on, { [dir]: { gitDir: git, common: git, base: 'c9', tip: 'c9' } })
+      expect((await bash($, b, `git -C ${dir} worktree add -b review/1 ${root}/pr-1 abc123`)).reached).toBe(true)
+      expect(entries(b).map(e => [e.project, e.worktree, e.database, e.start])).toEqual([[dir, `${root}/pr-1`, '', 'c9']])
+      expect((await bash($, b, `git -C ${dir} worktree remove ${root}/pr-1`)).reached).toBe(true)
+      expect((await bash($, b, `git -C ${dir} branch -D review/1`)).reached).toBe(true)
+      expect(entries(b).map(e => e.worktree)).toEqual([null])
+    })
+
+    test(`${name}: an add from its linked worktree is refused, with advice that holds for it`, async ($, on) => {
+      const linked = `${dir}-wt`
+      const b = await outside($, on, { [linked]: { gitDir: `${git}/worktrees/wt`, common: git, base: 'c9' } })
+      const answer = await bash($, b, `git -C ${linked} worktree add -b review/1 ${HOME}/Developer/worktrees/${linked.slice(linked.lastIndexOf('/') + 1)}/pr-1 abc123`)
+      expectRefused(answer)
+      expect(answer.deny).toContain(`${linked} is a linked worktree of the repository at ${git}, not the main checkout of a clone`)
+      expect(answer.deny).toContain('Name the main checkout of the clone with git -C: the top folder that git worktree list shows first for it.')
+      expect(answer.deny).not.toContain('own .git')
+      expect(b.files.has(LEDGER)).toBe(false)
+    })
+  }
 })
 
 describe('a unit of another local clone: the branch delete', () => {

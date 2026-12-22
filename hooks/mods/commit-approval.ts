@@ -1875,16 +1875,17 @@ export function namedActionsOf(question: Question): Set<'push' | 'merge' | 'rele
 }
 
 const LANDING_WORD = /\bland(s|ing)?\b/
-const PULL_REQUEST_WORD = /\b(prs?|pull requests?)\b/i
+const PULL_REQUEST_WORD = /\b(prs?|pull[ -]requests?)\b/i
 const SPEAKER = /^\s*i\s+/i
 
 const isLandingQuestion = (question: Question): boolean => LANDING_WORD.test(spokenOf(question))
 
 const NAME_TOKEN = /[A-Za-z0-9]+(?:[-_./][A-Za-z0-9]+)+/g
+const PULL_REQUEST_NAME = /^pull-requests?$/i
 
 const unnamedOf = (question: Question, label: string): string => {
   const asked = `${textOf(question?.question)} ${textOf(question?.header)}`.toLowerCase()
-  return label.replace(NAME_TOKEN, name => (isNamedIn(asked, name.toLowerCase()) ? ' ' : name))
+  return label.replace(NAME_TOKEN, name => (!PULL_REQUEST_NAME.test(name) && isNamedIn(asked, name.toLowerCase()) ? ' ' : name))
 }
 
 const isCommitQuestion = (question: Question): boolean => labelsOf(question).some(label => COMMIT_OPTION.test(label) || requestedOf(label).includes('commit'))

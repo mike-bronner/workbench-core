@@ -358,6 +358,9 @@ describe('AC2: a commit question approves nothing, and its labels never approve 
         expect([label, answered(named(label), label)]).toEqual([label, undefined])
     }
     expect(answered(question('How should fix/x land on main?', ['I merge batch-review-prs into main locally', 'Leave it']), 'I merge batch-review-prs into main locally')).toBeUndefined()
+    for (const asked of ['How should fix/x land on main?', 'How should fix/x land on main: locally or through a pull-request?', 'How should fix/x land, as pull-requests or locally?'])
+      for (const label of ['Merge it through a pull-request', 'I merge via pull-request', 'Merge it through pull-requests'])
+        expect([asked, label, answered(question(asked, [label, 'Leave it']), label)]).toEqual([asked, label, undefined])
     expect(pickOf([PUSH_QUESTION], { answers: { other: 'Push' } })).toBeUndefined()
     expect(pickOf([PUSH_QUESTION], undefined)).toBeUndefined()
     expect(pickOf(undefined, { answers: { [PUSH_QUESTION.question]: 'Push' } })).toBeUndefined()

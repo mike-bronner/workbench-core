@@ -254,6 +254,72 @@ describe('AC2: after a switch the guards judge by the project the session starte
   })
 })
 
+describe('the commit gate and the branch delete place git -C by the project while the session is switched', () => {
+  const QUIET = 'core.hooksPath=/dev/null'
+  const tagged: Run = argv => {
+    if (argv[0] !== 'git' || argv[1] !== '-C' || !['/repo', TREE, CLONE].includes(argv[2] ?? '')) return undefined
+    const verb = argv.slice(3).join(' ')
+    if (verb === 'symbolic-ref --short -q HEAD') return { exitCode: 0, stdout: 'feat\n' }
+    if (verb === 'config --get branch.feat.remote') return { exitCode: 0, stdout: 'origin\n' }
+    if (verb === 'rev-parse --verify -q refs/tags/v1^{commit}' || verb === 'rev-parse --verify -q HEAD') return { exitCode: 0, stdout: 'c9\n' }
+    return undefined
+  }
+  const asked = async ($: Engine, command: string): Promise<unknown> =>
+    (
+      (await $.classic.PermissionRequest({
+        hook_event_name: 'PermissionRequest',
+        session_id: 's',
+        transcript_path: '/t.jsonl',
+        cwd: '/repo',
+        tool_name: 'Bash',
+        tool_input: { command },
+      } as never)) as { decision?: unknown }
+    ).decision
+
+  for (const root of ['/repo', TREE]) {
+    test(`from ${root}, a requested tag push is placed in the project's repository by git -C, and one into another clone is not`, async ($, on) => {
+      await attended($, on, [mine()], root, tagged)
+      await $.prompt.submit({ text: 'commit, push, and release', wait: false, origin: PERSON })
+      for (const [line, decision] of [
+        ['git -C /repo push origin v1', { behavior: 'allow' }],
+        [`git -C ${TREE} push origin v1`, { behavior: 'allow' }],
+        [`git -C ${CLONE} push origin v1`, undefined],
+      ] as const) {
+        expect([line, await asked($, line)]).toEqual([line, decision])
+      }
+    })
+  }
+
+  const cloned =
+    (tip: string): Run =>
+    argv => {
+      if (argv[0] !== 'git' || argv[1] !== '-C' || argv[3] !== '-c' || argv[4] !== QUIET) return undefined
+      const verb = argv.slice(5).join(' ')
+      if (argv[2] === CLONE && verb === 'rev-parse --verify -q refs/heads/review/1') return { exitCode: 0, stdout: `${tip}\n` }
+      if (argv[2] === OUT_TREE && verb === 'status --porcelain') return { exitCode: 0, stdout: '' }
+      return undefined
+    }
+
+  for (const root of ['/repo', TREE]) {
+    test(`from ${root}, a branch delete in another clone is refused while its branch holds commits of its own`, async ($, on) => {
+      const b = await attended($, on, [mine(), review()], root, cloned('c5'))
+      for (const line of [`git -C ${CLONE} branch -D review/1`, `cd ${CLONE} && git branch -D review/1`]) {
+        const answer = await call($, b, bash(line))
+        expect([line, answer.reached]).toEqual([line, false])
+        expect(answer.deny).toContain('holds commits of its own')
+      }
+      for (const line of ['git -C /repo branch -D review/1', `git -C ${TREE} branch -D review/1`, 'git branch -D review/1']) {
+        expect([line, (await call($, b, bash(line))).reached]).toEqual([line, true])
+      }
+    })
+
+    test(`from ${root}, a branch delete in another clone runs once its branch holds no commit of its own`, async ($, on) => {
+      const b = await attended($, on, [mine(), review()], root, cloned('c0'))
+      expect((await call($, b, bash(`git -C ${CLONE} branch -D review/1`))).reached).toBe(true)
+    })
+  }
+})
+
 describe('AC3: removing the worktree the session sits in', () => {
   test('is refused with the exit step, and runs once the session has exited with keep', async ($, on) => {
     const b = await attended($, on, [mine()], TREE)

@@ -181,7 +181,7 @@ import {
   headsOf,
   isDefaultBranch,
   isPaidByPick,
-  mergeNamesOf,
+  mergeNamesOfPick,
   mergeTargetRefusalOf,
   mergesOf,
   movesHead,
@@ -2845,11 +2845,7 @@ export const register: Register = on => {
       const isAsker = e.agentId === undefined && sessionAttended === true
       const pending = isAsker ? await read($, pendingLines) : {}
       const releases = isAsker ? await read($, pendingReleases) : []
-      const cwd = await $.session.cwd()
-      const branches =
-        (isGated || isAsker) && asksLanding(e.questions)
-          ? branchesOf(await gitOut($, cwd, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes']), await gitOut($, cwd, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']))
-          : branchesOf(undefined, undefined)
+      const branches = (isGated || isAsker) && asksLanding(e.questions) ? branchesOf(await gitOut($, await $.session.cwd(), ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'])) : branchesOf(undefined)
       const bundled = isGated || Object.keys(pending).length > 0 || releases.length > 0 ? bundleRefusalOf(e.questions, pending, releases, branches) : undefined
       if (bundled !== undefined) return { deny: bundled }
       const early = isAsker ? earlyReleaseRefusalOf(e.questions, pending, releases, branches) : undefined
@@ -2879,7 +2875,7 @@ export const register: Register = on => {
       const action = isGated && result.deny === undefined ? pickOf(e.questions, result.result, branches) : undefined
       if (action !== undefined) {
         const heads = action === 'merge' ? [] : await headsAt($)
-        const names = action === 'merge' ? { names: mergeNamesOf(e.questions) } : {}
+        const names = action === 'merge' ? { names: mergeNamesOfPick(e.questions, result.result, branches) } : {}
         await update($, commitApproval, () => ({ action, heads, ...names }))
       }
       return result

@@ -1886,37 +1886,35 @@ export type Branches = ReadonlyMap<string, string>
 
 const NO_BRANCHES: Branches = new Map()
 
-const NEVER_LANDED = new Set(['main', 'master', 'trunk', 'head'])
-
-export const branchesOf = (refs: string | undefined, originHead: string | undefined): Branches => {
-  if (originHead === undefined) return NO_BRANCHES
-  const fixed = new Set([...NEVER_LANDED, defaultNameOf(originHead)])
-  return new Map(
+export const branchesOf = (refs: string | undefined): Branches =>
+  new Map(
     (refs ?? '').split('\n').flatMap((ref): [string, string][] => {
       const name = ref.trim().toLowerCase()
       const head = /^refs\/heads\/(.+)$/.exec(name)?.[1]
       const remote = /^refs\/remotes\/([^/]+\/(.+))$/.exec(name)
-      const local = head ?? remote?.[2]
-      if (local === undefined || fixed.has(local)) return []
-      return head !== undefined ? [[head, head]] : [[remote?.[1] as string, local], [local, local]]
+      if (head !== undefined) return [[head, head]]
+      return remote === null ? [] : [[remote[1] as string, remote[2] as string], [remote[2] as string, remote[2] as string]]
     }),
   )
-}
 
 const isNamedWordIn = (text: string, name: string): boolean => new RegExp(`(?<![A-Za-z0-9_./-])${escapedPattern(name)}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`).test(text)
 
 const LANDING_LABEL =
-  /^(?:i\s+)?merge(?:\s+(it|this|the\s+branch|`[a-z0-9_./-]+`|[a-z0-9_./-]*[a-z0-9_/-]))??(\s+locally)?(?:\s+(?:into|onto|to)\s+(?:main|master|trunk|the\s+default\s+branch))?(\s+locally)?\.?(?:\s+\(recommended\))?$/
+  /^(?:i\s+)?merge(?:\s+(it|this|the\s+branch|`[a-z0-9_./-]+`|[a-z0-9_./-]*[a-z0-9_/-]))??(\s+locally)?(\s+(?:into|onto|to)\s+(?:main|master|trunk|the\s+default\s+branch))?(\s+locally)?\.?(?:\s+\(recommended\))?$/
 const BARE_OBJECT = /^(it|this|the\s+branch)$/
+const NEVER_LANDED = new Set(['main', 'master', 'trunk', 'head'])
 
-const isLandingLabel = (question: Question, label: string, branches: Branches): boolean => {
+type Landed = { branch?: string }
+
+const landedOf = (question: Question, label: string, branches: Branches): Landed | undefined => {
   const shape = LANDING_LABEL.exec(label.trim().toLowerCase())
-  if (shape === null || (shape[2] !== undefined && shape[3] !== undefined)) return false
+  if (shape === null || (shape[2] !== undefined && shape[4] !== undefined)) return undefined
   const object = shape[1]?.replace(/`/g, '')
-  if (object === undefined || BARE_OBJECT.test(object)) return true
+  if (object === undefined || BARE_OBJECT.test(object)) return {}
+  const local = branches.get(object)
+  if (shape[3] === undefined || local === undefined || NEVER_LANDED.has(local)) return undefined
   const asked = `${textOf(question?.question)} ${textOf(question?.header)}`.toLowerCase().replace(/[`"'“”]/g, ' ')
-  const named = new Set([...branches].filter(([name]) => isNamedWordIn(asked, name)).map(([, local]) => local))
-  return named.size === 1 && named.has(branches.get(object) ?? '')
+  return [...branches].some(([name, held]) => held === local && isNamedWordIn(asked, name)) ? { branch: local } : undefined
 }
 
 const isCommitQuestion = (question: Question): boolean => labelsOf(question).some(label => COMMIT_OPTION.test(label) || requestedOf(label).includes('commit'))
@@ -1925,7 +1923,7 @@ export function approvalOf(question: Question, label: string, branches: Branches
   const actions = requestedOf(label)
   if (isCommitQuestion(question)) return undefined
   const named = namedActionsOf(question)
-  const merges = isLandingQuestion(question) ? isLandingLabel(question, label, branches) : actions.includes('merge') && named.has('merge')
+  const merges = isLandingQuestion(question) ? landedOf(question, label, branches) !== undefined : actions.includes('merge') && named.has('merge')
   if (merges) return 'merge'
   return actions.includes('push') && named.has('push') ? 'push' : undefined
 }
@@ -1994,15 +1992,24 @@ const pickedLabelOf = (question: Question, answers: Record<string, unknown>): st
   return typeof answer === 'string' && labelsOf(question).includes(answer) ? answer : undefined
 }
 
-export function pickOf(questions: unknown, result: unknown, branches: Branches = NO_BRANCHES): PickAction | undefined {
+const pickedOf = (questions: unknown, result: unknown, branches: Branches): { action: PickAction; branch?: string } | undefined => {
   const answers = answersOf(questions, result)
   if (answers === undefined) return undefined
   for (const question of questions as Question[]) {
     const label = pickedLabelOf(question, answers)
     const action = label === undefined ? undefined : approvalOf(question, label, branches)
-    if (action !== undefined) return action
+    if (label === undefined || action === undefined) continue
+    const branch = action === 'merge' && isLandingQuestion(question) ? landedOf(question, label, branches)?.branch : undefined
+    return branch === undefined ? { action } : { action, branch }
   }
   return undefined
+}
+
+export const pickOf = (questions: unknown, result: unknown, branches: Branches = NO_BRANCHES): PickAction | undefined => pickedOf(questions, result, branches)?.action
+
+export function mergeNamesOfPick(questions: unknown, result: unknown, branches: Branches = NO_BRANCHES): MergeNames {
+  const branch = pickedOf(questions, result, branches)?.branch
+  return branch === undefined ? mergeNamesOf(questions) : { prs: [], words: [branch], bases: [] }
 }
 
 const RUN_LABEL = /^\s*(?:yes|run|approve|go ahead|release)\b/i

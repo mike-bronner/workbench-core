@@ -62,7 +62,6 @@ const PUSH_QUESTION = question('Push main to origin, with the one new commit?', 
 const MERGE_QUESTION = question('How should fix/x land on main: merge it locally, or open a pull request?', ['Open a PR', 'Merge locally', 'Leave it'])
 const LANDING_QUESTION = question('How should fix/x land on main?', ['Open a pull request', 'I merge locally into main'])
 const OTHER_QUESTION = question('Which approach?', ['A', 'B'])
-const ORIGIN_HEAD = 'refs/remotes/origin/main'
 
 const ask = (questions: unknown[], agentId?: string) => ({ tool: 'AskUserQuestion' as const, questions, ...(agentId ? { agentId } : {}) }) as never
 
@@ -355,7 +354,7 @@ describe('AC2: a commit question approves nothing, and its labels never approve 
     expect(answered(question('Should fix/x stay as it is?', ['I merge locally into main', 'Leave it']), 'I merge locally into main')).toBeUndefined()
     expect(answered(question('Merge PR 12 into main?', ['Merge PR 12', 'Not yet']), 'Merge PR 12')).toBe('merge')
     for (const branch of ['batch-review-prs', 'fix/pr', 'pr-12', 'feat/pull-request', 'docs/prs.v2', 'review_prs']) {
-      const refs = branchesOf(`refs/heads/main\nrefs/heads/${branch}`, ORIGIN_HEAD)
+      const refs = branchesOf(`refs/heads/main\nrefs/heads/${branch}`)
       const answeredIn = (q: ReturnType<typeof question>, label: string) => pickOf([q], { answers: { [q.question]: label } }, refs)
       const named = (label: string) => question(`How should the branch ${branch} land on main?`, [label, 'Leave it'])
       const local = `I merge ${branch} into main locally`
@@ -366,7 +365,7 @@ describe('AC2: a commit question approves nothing, and its labels never approve 
         expect([label, answeredIn(named(label), label)]).toEqual([label, undefined])
     }
     const label = 'I merge batch-review-prs into main locally'
-    expect(pickOf([question('How should fix/x land on main?', [label, 'Leave it'])], { answers: { 'How should fix/x land on main?': label } }, branchesOf('refs/heads/fix/x\nrefs/heads/batch-review-prs', ORIGIN_HEAD))).toBeUndefined()
+    expect(pickOf([question('How should fix/x land on main?', [label, 'Leave it'])], { answers: { 'How should fix/x land on main?': label } }, branchesOf('refs/heads/fix/x\nrefs/heads/batch-review-prs'))).toBeUndefined()
     for (const asked of ['How should fix/x land on main?', 'How should fix/x land on main: locally or through a pull-request?', 'How should fix/x land, as pull-requests or locally?'])
       for (const label of ['Merge it through a pull-request', 'I merge via pull-request', 'Merge it through pull-requests'])
         expect([asked, label, answered(question(asked, [label, 'Leave it']), label)]).toEqual([asked, label, undefined])
@@ -375,56 +374,80 @@ describe('AC2: a commit question approves nothing, and its labels never approve 
     expect(pickOf(undefined, { answers: { [PUSH_QUESTION.question]: 'Push' } })).toBeUndefined()
   })
 
-  const answeredOf = (q: ReturnType<typeof question>, label: string, refs = '') => pickOf([q], { answers: { [q.question]: label } }, branchesOf(refs, ORIGIN_HEAD))
+  const answeredOf = (q: ReturnType<typeof question>, label: string, refs = '') => pickOf([q], { answers: { [q.question]: label } }, branchesOf(refs))
 
-  test('branchesOf maps every local and remote-tracking branch name, in lower case, to its local name, and leaves out the branches that never land', () => {
-    const refs = 'refs/heads/main\nrefs/heads/Fix/PR-Template\nrefs/remotes/origin/feat/pull-request\nrefs/tags/v1\nrefs/stash\nrefs/heads/develop\nrefs/heads/master\nrefs/heads/trunk\nrefs/remotes/origin/HEAD\nrefs/remotes/origin/main\n'
-    expect([...branchesOf(refs, ORIGIN_HEAD)]).toEqual([
+  test('branchesOf maps every local and remote-tracking branch name, in lower case, to its local name, and nothing else', () => {
+    const refs = 'refs/heads/main\nrefs/heads/Fix/PR-Template\nrefs/remotes/origin/feat/pull-request\nrefs/tags/v1\nrefs/stash\n'
+    expect([...branchesOf(refs)]).toEqual([
+      ['main', 'main'],
       ['fix/pr-template', 'fix/pr-template'],
       ['origin/feat/pull-request', 'feat/pull-request'],
       ['feat/pull-request', 'feat/pull-request'],
-      ['develop', 'develop'],
     ])
-    expect([...branchesOf(refs, 'refs/remotes/origin/develop').keys()]).toEqual(['fix/pr-template', 'origin/feat/pull-request', 'feat/pull-request'])
-    expect([...branchesOf(refs, undefined)]).toEqual([])
-    expect([...branchesOf(undefined, ORIGIN_HEAD)]).toEqual([])
-    expect([...branchesOf('', ORIGIN_HEAD)]).toEqual([])
+    expect([...branchesOf(undefined)]).toEqual([])
+    expect([...branchesOf('')]).toEqual([])
   })
 
-  test('a label that names a branch approves only when the question names exactly one branch that can land, and the label names that one', () => {
-    const refs = 'refs/heads/main\nrefs/heads/develop\nrefs/heads/feat/x\nrefs/heads/master\nrefs/heads/trunk\nrefs/remotes/origin/master\nrefs/remotes/origin/HEAD\nrefs/remotes/origin/feat/x'
-    const local = 'Merge it into main locally'
-    for (const [asked, label] of [
-      ['How should feat/x land? It is behind develop.', 'Merge develop'],
-      ['How should feat/x land? It is behind develop.', 'Merge feat/x into main locally'],
-      ['How should fix/x land on main? It was cut from dev/y.', 'Merge dev/y'],
-      ['How should feat/x land? It is behind master.', 'Merge master'],
-      ['How should feat/x land? It is behind trunk.', 'Merge trunk'],
-      ['How should feat/x land? It is behind origin/master.', 'Merge origin/master'],
-      ['How should feat/x land? It is behind HEAD.', 'Merge head'],
+  test('a label with a branch name approves only with a default-branch destination, and only a branch the question names', () => {
+    const refs = 'refs/heads/main\nrefs/heads/develop\nrefs/heads/feat/x\nrefs/heads/fix/x\nrefs/heads/dev/y\nrefs/remotes/origin/feat/x'
+    for (const asked of [
+      'How should this land? It is behind develop.',
+      'How should feat/x land? It is behind develop.',
+      'How should the feat/x-branch land? It is behind develop.',
+      'How should refs/heads/feat/x land? It is behind develop.',
+    ]) {
+      for (const label of ['Merge develop', 'Merge develop locally', 'Merge feat/x', 'Merge feat/x locally', 'Merge `develop`'])
+        expect([asked, label, answeredOf(question(asked, [label, 'Leave it']), label, refs)]).toEqual([asked, label, undefined])
+      for (const label of ['Merge it into main locally', 'Merge locally'])
+        expect([asked, label, answeredOf(question(asked, [label, 'Leave it']), label, refs)]).toEqual([asked, label, 'merge'])
+    }
+    expect(answeredOf(question('How should fix/x land on main? It was cut from dev/y.', ['Merge dev/y', 'Leave it']), 'Merge dev/y', refs)).toBeUndefined()
+    for (const asked of ['How should the feat/x-branch land?', 'How should refs/heads/feat/x land?', 'How should this land?'])
+      expect([asked, answeredOf(question(asked, ['Merge feat/x into main locally', 'Leave it']), 'Merge feat/x into main locally', refs)]).toEqual([asked, undefined])
+    for (const asked of ['How should feat/x land?', 'How should feat/x land? It is behind develop.', 'How should feat/x land on main?']) {
+      for (const label of ['Merge feat/x into main locally', 'I merge origin/feat/x into main', 'Merge `feat/x` onto main', 'Merge feat/x to the default branch'])
+        expect([asked, label, answeredOf(question(asked, [label, 'Leave it']), label, refs)]).toEqual([asked, label, 'merge'])
+      expect([asked, answeredOf(question(asked, ['Merge feat/x into main locally', 'Leave it']), 'Merge feat/x into main locally')]).toEqual([asked, undefined])
+    }
+  })
+
+  test('a main, master, trunk or HEAD object approves nothing, with or without a remote prefix', () => {
+    const refs = 'refs/heads/main\nrefs/heads/master\nrefs/heads/trunk\nrefs/heads/HEAD\nrefs/remotes/origin/main\nrefs/remotes/origin/master\nrefs/remotes/origin/trunk\nrefs/remotes/origin/HEAD\nrefs/remotes/upstream/main'
+    for (const name of ['main', 'master', 'trunk', 'HEAD', 'origin/main', 'origin/master', 'origin/trunk', 'origin/HEAD', 'upstream/main']) {
+      const asked = `How should ${name} land?`
+      for (const label of [`Merge ${name} into main locally`, `Merge ${name} into the default branch`, `Merge ${name}`])
+        expect([label, answeredOf(question(asked, [label, 'Leave it']), label, refs)]).toEqual([label, undefined])
+    }
+  })
+
+  test('the branch name counts in the question only as a whole word', () => {
+    for (const [held, named, label] of [
+      ['x', 'fix/x', 'Merge x into main locally'],
+      ['x', 'a-x', 'Merge x into main locally'],
+      ['x', 'a.x', 'Merge x into main locally'],
+      ['x', 'a_x', 'Merge x into main locally'],
+      ['x', 'x-a', 'Merge x into main locally'],
+      ['x', 'x_a', 'Merge x into main locally'],
+      ['x', 'x/a', 'Merge x into main locally'],
+      ['x', 'x.a', 'Merge x into main locally'],
+      ['feat', 'feat/x', 'Merge feat into main locally'],
+      ['feat', 'feat_x', 'Merge feat into main locally'],
+      ['feat', 'a/feat', 'Merge feat into main locally'],
+      ['feat/x', 'feat/x.v2', 'Merge feat/x into main locally'],
+      ['fix/pr', 'fix/pr-template', 'Merge fix/pr into main locally'],
     ] as const) {
-      const fixRefs = `${refs}\nrefs/heads/fix/x\nrefs/heads/dev/y`
-      expect([asked, label, answeredOf(question(asked, [label, 'Leave it']), label, fixRefs)]).toEqual([asked, label, undefined])
-      expect([asked, local, answeredOf(question(asked, [local, 'Leave it']), local, fixRefs)]).toEqual([asked, local, 'merge'])
+      const refs = `refs/heads/main\nrefs/heads/${held}\nrefs/heads/${named}`
+      const asked = `How should ${named} land?`
+      expect([held, named, answeredOf(question(asked, [label, 'Leave it']), label, refs)]).toEqual([held, named, undefined])
+      const own = `How should ${held} land, now that ${named} is merged?`
+      expect([held, named, answeredOf(question(own, [label, 'Leave it']), label, refs)]).toEqual([held, named, 'merge'])
     }
-    const pick = (asked: string, label: string, held: string, head = ORIGIN_HEAD) =>
-      pickOf([question(asked, [label, 'Leave it'])], { answers: { [asked]: label } }, branchesOf(held, head))
-    expect(pick('How should feat/x land? It is behind develop.', 'Merge develop', refs, 'refs/remotes/origin/develop')).toBeUndefined()
-    expect(pick('How should develop land?', 'Merge develop', refs, 'refs/remotes/origin/develop')).toBeUndefined()
-    expect(pick('How should develop land?', 'Merge develop', refs)).toBe('merge')
-    expect(pick('How should fix/pr-template land?', 'Merge fix/pr locally', 'refs/heads/main\nrefs/heads/fix/pr\nrefs/heads/fix/pr-template')).toBeUndefined()
-    expect(pick('How should fix/pr-template land?', 'Merge fix/pr-template locally', 'refs/heads/main\nrefs/heads/fix/pr\nrefs/heads/fix/pr-template')).toBe('merge')
-    for (const asked of ['How should feat/x land?', 'How should feat/x land on main?', 'How should feat/x land? It is behind origin/main.', 'How should feat/x land? origin/feat/x is pushed.']) {
-      expect([asked, pick(asked, 'Merge feat/x into main locally', refs)]).toEqual([asked, 'merge'])
-      expect([asked, pick(asked, local, refs)]).toEqual([asked, 'merge'])
-    }
-    expect(pickOf([question('How should feat/x land?', ['Merge feat/x into main locally'])], { answers: { 'How should feat/x land?': 'Merge feat/x into main locally' } }, branchesOf(refs, undefined))).toBeUndefined()
   })
 
   test('a landing question whose label merges a branch the repository holds is refused beside another question', () => {
     const landing = question('batch-review-prs is committed. How should it land?', ['I merge batch-review-prs into main locally', 'Leave it'])
-    expect(bundleRefusalOf([OTHER_QUESTION, landing], {}, [], branchesOf('refs/heads/batch-review-prs', ORIGIN_HEAD))).toBe(BUNDLE_REFUSAL)
-    expect(bundleRefusalOf([OTHER_QUESTION, landing], {}, [], branchesOf(undefined, ORIGIN_HEAD))).toBeUndefined()
+    expect(bundleRefusalOf([OTHER_QUESTION, landing], {}, [], branchesOf('refs/heads/batch-review-prs'))).toBe(BUNDLE_REFUSAL)
+    expect(bundleRefusalOf([OTHER_QUESTION, landing], {}, [], branchesOf(undefined))).toBeUndefined()
   })
 
   test('a pull request word that is no branch of the repository approves no merge, wherever the landing question says it', () => {
@@ -463,11 +486,11 @@ describe('AC2: a commit question approves nothing, and its labels never approve 
           `${branch} is committed. How should it land?`,
           `How should it land on main, now that ${branch} passed review: PR-based, or a local merge?`,
         ]) {
-          for (const local of [`I merge ${branch} into main locally`, `Merge ${branch} locally`]) {
+          for (const local of [`I merge ${branch} into main locally`, `Merge ${branch} into main`]) {
             expect([asked, local, answeredOf(question(asked, [local, 'Leave it']), local, refs)]).toEqual([asked, local, 'merge'])
             expect([asked, local, answeredOf(question(asked, [local, 'Leave it']), local)]).toEqual([asked, local, undefined])
           }
-          for (const label of [`Open a PR for ${branch}`, `Merge ${branch} through a PR`, `Merge ${branch} in a pull-request`, `Merge ${branch} PR-based`])
+          for (const label of [`Open a PR for ${branch}`, `Merge ${branch} through a PR`, `Merge ${branch} in a pull-request`, `Merge ${branch} PR-based`, `Merge ${branch} locally`])
             expect([asked, label, answeredOf(question(asked, [label, 'Leave it']), label, refs)]).toEqual([asked, label, undefined])
         }
       }
@@ -607,7 +630,7 @@ describe('AC2: a commit question approves nothing, and its labels never approve 
       expect([label, answeredOf(question(BEHIND, [label, 'Leave it']), label, SYNC_REFS)]).toEqual([label, 'merge'])
       expect([label, answeredOf(question(BEHIND, [label, 'Leave it']), label)]).toEqual([label, 'merge'])
     }
-    for (const label of ['Merge feat/x into main locally', 'I merge feat/x into main locally', 'Merge feat/x locally', 'Merge `feat/x` into main']) {
+    for (const label of ['Merge feat/x into main locally', 'I merge feat/x into main locally', 'Merge `feat/x` into main']) {
       expect([label, answeredOf(question(BEHIND, [label, 'Leave it']), label, SYNC_REFS)]).toEqual([label, 'merge'])
       expect([label, answeredOf(question(BEHIND, [label, 'Leave it']), label)]).toEqual([label, undefined])
       expect([label, answeredOf(question('How should this land?', [label, 'Leave it']), label, SYNC_REFS)]).toEqual([label, undefined])
@@ -643,7 +666,7 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
     expect(MERGE_ASK_REFUSAL).toContain(`Label that option "${label}"`)
     expect(RULES).toContain(`Label the local merge option "${label}"`)
     const landing = question('How should feat/x land on main?', ['Open a pull request', label])
-    expect(pickOf([landing], { answers: { [landing.question]: label } }, branchesOf('refs/heads/main\nrefs/heads/feat/x', ORIGIN_HEAD))).toBe('merge')
+    expect(pickOf([landing], { answers: { [landing.question]: label } }, branchesOf('refs/heads/main\nrefs/heads/feat/x'))).toBe('merge')
     expect(pickOf([landing], { answers: { [landing.question]: label } })).toBe('merge')
   })
 
@@ -660,7 +683,7 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
 
   test('a local merge pick that names a branch holding "prs" runs one merge of that branch, and a pull request pick beside it runs none', async ($, on) => {
     const b = bench(on)
-    b.repos['/repo'] = { head: 'c1', pushed: 'c1', originHead: 'main', refs: 'refs/heads/main\nrefs/heads/batch-review-prs' }
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', refs: 'refs/heads/main\nrefs/heads/batch-review-prs' }
     await session($)
     const landing = question('batch-review-prs is committed. How should it land?', ['Open a PR for batch-review-prs', 'I merge batch-review-prs into main locally'])
     await pick($, b, 'Open a PR for batch-review-prs', [landing])
@@ -672,7 +695,7 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
 
   test('a sync pick on the landing question runs no merge of the feature branch, and a landing pick after it runs one', async ($, on) => {
     const b = bench(on)
-    b.repos['/repo'] = { head: 'c1', pushed: 'c1', originHead: 'main', refs: 'refs/heads/main\nrefs/heads/feat/x\nrefs/remotes/origin/main' }
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', refs: 'refs/heads/main\nrefs/heads/feat/x\nrefs/remotes/origin/main' }
     await session($)
     const asked = 'How should feat/x land? It is behind origin/main.'
     for (const label of [
@@ -703,15 +726,34 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
 
   test('a pick that names a branch the landing branch is behind runs no merge of the landing branch', async ($, on) => {
     const b = bench(on)
-    b.repos['/repo'] = { head: 'c1', pushed: 'c1', originHead: 'main', refs: 'refs/heads/main\nrefs/heads/develop\nrefs/heads/feat/x\nrefs/remotes/origin/HEAD' }
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', refs: 'refs/heads/main\nrefs/heads/develop\nrefs/heads/feat/x\nrefs/remotes/origin/HEAD' }
     await session($)
     const asked = 'How should feat/x land? It is behind develop.'
     await pick($, b, 'Merge develop', [question(asked, ['Merge develop', 'Open a pull request'])])
     expect(await bash($, b, 'git merge feat/x')).toMatch(DECLINED.merge)
     expect(await bash($, b, 'git merge develop')).toMatch(DECLINED.merge)
+    await pick($, b, 'Merge develop', [question('How should this land? It is behind develop.', ['Merge develop', 'Open a pull request'])])
+    expect(await bash($, b, 'git merge develop')).toMatch(DECLINED.merge)
     await pick($, b, 'Merge it into main locally', [question(asked, ['Merge it into main locally', 'Open a pull request'])])
     expect(await bash($, b, 'git merge feat/x')).toBeUndefined()
   })
+
+  for (const branch of ['feat/x', 'batch-review-prs']) {
+    test(`a pick of "Merge ${branch} into main locally" runs a merge of ${branch} only, though the question names develop too`, async ($, on) => {
+      const b = bench(on)
+      b.repos['/repo'] = { head: 'c1', pushed: 'c1', refs: `refs/heads/main\nrefs/heads/develop\nrefs/heads/${branch}\nrefs/remotes/origin/${branch}` }
+      await session($)
+      const label = `Merge ${branch} into main locally`
+      const landing = question(`How should ${branch} land? It is behind develop.`, [label, 'Open a pull request'])
+      await pick($, b, label, [landing])
+      expect(await bash($, b, 'git merge develop')).toMatch(MERGE_TARGET_REFUSAL)
+      expect(await bash($, b, `git merge ${branch}`)).toBeUndefined()
+      await pick($, b, label, [landing])
+      expect(await bash($, b, `git merge origin/${branch}`)).toBeUndefined()
+      await pick($, b, label, [question(`How should ${branch} land?`, [label, 'Open a pull request'])])
+      expect(await bash($, b, `git merge ${branch}`)).toBeUndefined()
+    })
+  }
 
   for (const [name, refs, denied] of [
     ['holds', 'refs/heads/main\nrefs/heads/batch-review-prs', true],
@@ -719,7 +761,7 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
   ] as const) {
     test(`the bundled question check and the early release check read batch-review-prs as a branch only when the repository ${name} it`, async ($, on) => {
       const b = bench(on)
-      b.repos['/repo'] = { head: 'c1', pushed: 'c1', originHead: 'main', refs }
+      b.repos['/repo'] = { head: 'c1', pushed: 'c1', refs }
       await session($)
       const local = 'I merge batch-review-prs into main locally'
       b.pick = 'A'
@@ -733,13 +775,13 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
 
   test('a local merge pick whose pull request word the repository holds as no branch runs no merge', async ($, on) => {
     const b = bench(on)
-    b.repos['/repo'] = { head: 'c1', pushed: 'c1', originHead: 'main', refs: 'refs/heads/main\nrefs/heads/fix/x' }
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', refs: 'refs/heads/main\nrefs/heads/fix/x' }
     await session($)
-    await pick($, b, 'PR-based merge', [question('Should fix/x land PR-based, or as a local merge?', ['PR-based merge', 'Merge fix/x locally'])])
+    await pick($, b, 'PR-based merge', [question('Should fix/x land PR-based, or as a local merge?', ['PR-based merge', 'Merge fix/x into main locally'])])
     expect(await bash($, b, 'git merge fix/x')).toMatch(DECLINED.merge)
     await pick($, b, 'I merge batch-review-prs into main locally', [question('How should the batch-review-prs branch land on main?', ['I merge batch-review-prs into main locally', 'Leave it'])])
     expect(await bash($, b, 'git merge batch-review-prs')).toMatch(DECLINED.merge)
-    await pick($, b, 'Merge fix/x locally', [question('Should fix/x land PR-based, or as a local merge?', ['PR-based merge', 'Merge fix/x locally'])])
+    await pick($, b, 'Merge fix/x into main locally', [question('Should fix/x land PR-based, or as a local merge?', ['PR-based merge', 'Merge fix/x into main locally'])])
     expect(await bash($, b, 'git merge fix/x')).toBeUndefined()
   })
 

@@ -1551,6 +1551,86 @@ describe('a catch-up of the default branch from its own upstream runs free, and 
     })
   }
 
+  const HOOKS_OFF_FETCHES = [
+    'git -c core.hooksPath=/dev/null fetch',
+    'git -c core.hooksPath=/dev/null fetch --all',
+    'git -C /abs/clone -c core.hooksPath=/dev/null fetch origin 0123456789abcdef0123456789abcdef01234567 pull/12/head',
+    'git -c core.hooksPath=/dev/null -C /abs/clone fetch origin 0123456789abcdef0123456789abcdef01234567 pull/12/head',
+    'git -C /repo -c core.hooksPath=/dev/null fetch --prune origin x:refs/remotes/origin/x',
+  ]
+
+  const HOOKS_OFF_NEAR_MISSES = [
+    'git -c core.hooksPath=/tmp/hooks fetch origin',
+    'git -c core.hooksPath=/dev/null/ fetch origin',
+    'git -c core.hooksPath= fetch origin',
+    'git -c core.hooksPath fetch origin',
+    'git -c core.hookspath=/dev/null fetch origin',
+    'git -c Core.HooksPath=/dev/null fetch origin',
+    'git -ccore.hooksPath=/dev/null fetch origin',
+    'git -c core.hooksPath=/dev/null -c core.hooksPath=/dev/null fetch origin',
+    'git -c core.hooksPath=/dev/null -c remote.origin.fetch=+refs/heads/fix/x:refs/remotes/origin/main fetch origin',
+    'git -c remote.origin.fetch=+refs/heads/fix/x:refs/remotes/origin/main -c core.hooksPath=/dev/null fetch origin',
+    'git -C /a -C /b -c core.hooksPath=/dev/null fetch origin',
+    'git --config-env=core.hooksPath=HOOKS fetch origin',
+    'git -c core.hooksPath=/dev/null --config-env=remote.origin.fetch=SPEC fetch origin',
+    'git --git-dir=/tmp/other -c core.hooksPath=/dev/null fetch origin',
+    'HOME=/tmp/evil git -c core.hooksPath=/dev/null fetch origin',
+    'env git -c core.hooksPath=/dev/null fetch origin',
+    'git -c core.hooksPath=/dev/null fetch origin fix/x:refs/remotes/origin/main',
+  ]
+
+  test('the reader: a fetch with exactly -c core.hooksPath=/dev/null is no rewrite and no head move, and every near miss stays a remote-tracking ref update', () => {
+    for (const line of HOOKS_OFF_FETCHES) {
+      expect([line, rewritesOf(line), rewriteKindsOf(line), movesHead(line)]).toEqual([line, 0, [], false])
+    }
+    for (const line of HOOKS_OFF_NEAR_MISSES) {
+      expect([line, rewriteKindsOf(line)]).toEqual([line, ['tracking']])
+    }
+  })
+
+  test('the reader: -c core.hooksPath=/dev/null changes no pull verdict, so its rebase config stays unread and it is no catch-up', () => {
+    for (const line of ['git -c core.hooksPath=/dev/null pull', 'git -C /repo -c core.hooksPath=/dev/null pull']) {
+      expect([line, pullRebasesOf(line).map(pull => pull.rebase), catchUpsOf(line)]).toEqual([line, ['unread'], []])
+    }
+    expect(catchUpsOf('git -c core.hooksPath=/dev/null fetch && git pull')).toEqual([])
+  })
+
+  for (const line of HOOKS_OFF_FETCHES) {
+    test(`Mike's session and a sub-agent run a fetch with exactly -c core.hooksPath=/dev/null with no question: ${JSON.stringify(line)}`, async ($, on) => {
+      const b = onMain(on)
+      await session($)
+      expect(await bash($, b, line)).toBeUndefined()
+      expect(await bash($, b, line, 'a1')).toBeUndefined()
+    })
+  }
+
+  for (const line of HOOKS_OFF_NEAR_MISSES.filter(near => !near.startsWith('env ') && !near.includes('--config-env'))) {
+    test(`a near miss of -c core.hooksPath=/dev/null before fetch asks Mike's session and refuses a sub-agent, as a remote-tracking ref update: ${JSON.stringify(line)}`, async ($, on) => {
+      const b = onMain(on)
+      await session($)
+      const deny = await bash($, b, line)
+      expect(deny).toMatch(DECLINED.tracking)
+      expect(deny).not.toContain('history rewrite')
+      expect(await bash($, b, line, 'a1')).toBe(TRACKING_REFUSAL)
+    })
+  }
+
+  for (const line of ['env git -c core.hooksPath=/dev/null fetch origin', 'git --config-env=core.hooksPath=HOOKS fetch origin', 'git -c core.hooksPath=/dev/null --config-env=remote.origin.fetch=SPEC fetch origin']) {
+    test(`a fetch with -c core.hooksPath=/dev/null beside a wrapper or --config-env does not run free: ${JSON.stringify(line)}`, async ($, on) => {
+      const b = onMain(on)
+      await session($)
+      expect(await bash($, b, line)).toBeDefined()
+      expect(await bash($, b, line, 'a1')).toBeDefined()
+    })
+  }
+
+  test('a fetch with -c core.hooksPath=/dev/null beside a pull into main still makes the pull no catch-up, so the merge asks', async ($, on) => {
+    const b = onMain(on)
+    await session($)
+    expect(await bash($, b, 'git -c core.hooksPath=/dev/null fetch && git pull')).toMatch(DECLINED.merge)
+    expect(await bash($, b, 'git -c core.hooksPath=/dev/null pull')).toBeDefined()
+  })
+
   test('a configured fetch beside a merge into main is no catch-up, and asks for the merge with the remote-tracking ref update', async ($, on) => {
     const line = 'git -c remote.origin.fetch=+refs/heads/fix/x:refs/remotes/origin/main fetch && git merge origin/main'
     const b = onMain(on)

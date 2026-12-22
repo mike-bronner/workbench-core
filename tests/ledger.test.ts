@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 
 import { AGENT_WORKTREE_REFUSAL, ENTER_WORKTREE_REFUSAL, EXIT_WORKTREE_REFUSAL, provisioningRefusal } from '../hooks/mods/guards'
 import type { LedgerEntry } from '../hooks/mods/ledger'
-import { LEDGER_RULES, LEDGER_WRITE_REFUSAL, LOCK_TRIES, LOCK_WAIT_MS, MAX_DATABASE, NAME_FORM, PRUNE_AFTER_MS, ROOT_FORM, ledgerCommandOf, namesUnitBranch, unitBranchesOf, unitDatabaseOf } from '../hooks/mods/ledger'
+import { LEDGER_RULES, LEDGER_WRITE_REFUSAL, LOCK_TRIES, LOCK_WAIT_MS, MAX_DATABASE, NAME_FORM, PRUNE_AFTER_MS, ROOT_FORM, deleteSitesOf, ledgerCommandOf, namesUnitBranch, unitBranchesOf, unitDatabaseOf } from '../hooks/mods/ledger'
 import { SUBAGENT_REFUSAL } from '../hooks/mods/commit-guard'
 import { parseShell } from '../hooks/mods/shell'
 import type { Bench } from './bench'
@@ -2041,6 +2041,33 @@ describe('a branch delete that names its repository with a tilde gets the verdic
       expect(answer.deny).toContain(UNPLACED)
     })
   }
+
+  const dirsOf = (line: string) => deleteSitesOf(line, parseShell(line), '/repo', HOME, () => null).flatMap(site => site.dirs)
+
+  test('a tilde inside quotes or after an escape stays unplaced, wherever it sits in the word', () => {
+    for (const line of [
+      'git -C "/tmp/a ~/b" branch -D x',
+      "git -C '/tmp/a ~/b' branch -D x",
+      'git -C "/tmp/a (~/b" branch -D x',
+      'git -C "/tmp/a;~" branch -D x',
+      'git -C "/tmp/\\"a ~/b" branch -D x',
+      'git -C /tmp/a\\ ~/b branch -D x',
+      'echo "~/b ~" && git -C "/tmp/a ~/b" branch -D x',
+    ])
+      expect([line, dirsOf(line)]).toEqual([line, [undefined]])
+  })
+
+  test('an unquoted tilde that starts its word is the home folder, beside quotes and escapes elsewhere on the line', () => {
+    for (const line of [
+      'git -C ~/src/other branch -D x',
+      'echo "a ~/b" && git -C ~/src/other branch -D x',
+      "echo 'a ~/b' && git -C ~/src/other branch -D x",
+      'echo \\" && git -C ~/src/other branch -D x',
+      "echo it\\'s && git -C ~/src/other branch -D 'x'",
+      'git -C ~/src/other branch -D x && echo "~ is home"',
+    ])
+      expect([line, dirsOf(line)]).toEqual([line, [`${HOME}/src/other`]])
+  })
 })
 
 describe('a worktree line takes no -c, core.hooksPath=/dev/null included', () => {

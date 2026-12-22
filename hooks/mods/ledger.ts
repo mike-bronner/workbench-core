@@ -250,14 +250,14 @@ export const branchDeletesOf = (parse: ShellParse): string[] => parse.statements
 
 const ENV_SETTERS: ReadonlySet<string> = new Set(['export', 'declare', 'typeset'])
 
-const SHELL_TILDE = /(^|[\s;&|(])~(?=[\s;&|)/]|$)/g
+const SHELL_TILDE = /'[^']*(?:'|$)|"(?:\\[\s\S]|[^"\\])*(?:"|$)|\\[\s\S]|(^|[\s;&|(])~(?=[\s;&|)/]|$)/g
 const PLAIN_HOME = /^\/[A-Za-z0-9._/-]*$/
 
 const isHomeChanged = (parse: ShellParse): boolean => parse.statements.some(s => [...s.assignments, ...s.words].some(word => /^HOME(\+?=|$)/.test(word)))
 
 const homedOf = (line: string, parse: ShellParse, home: string | undefined): { line: string; parse: ShellParse } => {
   if (home === undefined || !PLAIN_HOME.test(home) || isHomeChanged(parse)) return { line, parse }
-  const homed = line.replace(SHELL_TILDE, `$1${home}`)
+  const homed = line.replace(SHELL_TILDE, (match, lead: string | undefined) => (lead === undefined ? match : `${lead}${home}`))
   return homed === line ? { line, parse } : { line: homed, parse: parseShell(homed) }
 }
 

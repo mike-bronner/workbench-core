@@ -170,6 +170,8 @@ import {
   rewriteDirsOf,
   rewritesAt,
   rewritesOf,
+  asksLanding,
+  branchesOf,
   bundleRefusalOf,
   earlyReleaseRefusalOf,
   configuredMergesOf,
@@ -2808,9 +2810,10 @@ export const register: Register = on => {
       const isAsker = e.agentId === undefined && sessionAttended === true
       const pending = isAsker ? await read($, pendingLines) : {}
       const releases = isAsker ? await read($, pendingReleases) : []
-      const bundled = isGated || Object.keys(pending).length > 0 || releases.length > 0 ? bundleRefusalOf(e.questions, pending, releases) : undefined
+      const branches = (isGated || isAsker) && asksLanding(e.questions) ? branchesOf(await gitOut($, await $.session.cwd(), ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'])) : branchesOf(undefined)
+      const bundled = isGated || Object.keys(pending).length > 0 || releases.length > 0 ? bundleRefusalOf(e.questions, pending, releases, branches) : undefined
       if (bundled !== undefined) return { deny: bundled }
-      const early = isAsker ? earlyReleaseRefusalOf(e.questions, pending, releases) : undefined
+      const early = isAsker ? earlyReleaseRefusalOf(e.questions, pending, releases, branches) : undefined
       if (early !== undefined) return { deny: early }
       // The question rule. A call no message holds (another plugin's
       // $.ui.ask) is let through: there is no message to read the context from.
@@ -2834,7 +2837,7 @@ export const register: Register = on => {
         })
         return result
       }
-      const action = isGated && result.deny === undefined ? pickOf(e.questions, result.result) : undefined
+      const action = isGated && result.deny === undefined ? pickOf(e.questions, result.result, branches) : undefined
       if (action !== undefined) {
         const heads = action === 'merge' ? [] : await headsAt($)
         const names = action === 'merge' ? { names: mergeNamesOf(e.questions) } : {}

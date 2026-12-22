@@ -1,7 +1,7 @@
 import type { WorkbenchCallerLane as CallerLane, WorkbenchShellParse as ShellParse, WorkbenchShellStatement as Statement } from '../../types'
 import type { FactGetter } from './destructive-scope.ts'
 import { GIT_ENV_MOVES, cwdsAfter, gitDirectory, isLinearLine } from './destructive-scope.ts'
-import { movesFolder } from './shell.ts'
+import { movesFolder, parseShell } from './shell.ts'
 
 export const LEDGER_FILE = '.claude-workbench/provisioning/ledger.json'
 export const MAX_DATABASE = 55
@@ -250,23 +250,34 @@ export const branchDeletesOf = (parse: ShellParse): string[] => parse.statements
 
 const ENV_SETTERS: ReadonlySet<string> = new Set(['export', 'declare', 'typeset'])
 
-export function deleteSitesOf(line: string, parse: ShellParse, cwd: string, home: string | undefined, get: FactGetter): DeleteSite[] {
+const SHELL_TILDE = /(^|[\s;&|(])~(?=[\s;&|)/]|$)/g
+const PLAIN_HOME = /^\/[A-Za-z0-9._/-]*$/
+
+const isHomeChanged = (parse: ShellParse): boolean => parse.statements.some(s => [...s.assignments, ...s.words].some(word => /^HOME(\+?=|$)/.test(word)))
+
+const homedOf = (line: string, parse: ShellParse, home: string | undefined): { line: string; parse: ShellParse } => {
+  if (home === undefined || !PLAIN_HOME.test(home) || isHomeChanged(parse)) return { line, parse }
+  const homed = line.replace(SHELL_TILDE, `$1${home}`)
+  return homed === line ? { line, parse } : { line: homed, parse: parseShell(homed) }
+}
+
+export function deleteSitesOf(spelled: string, spelledParse: ShellParse, cwd: string, home: string | undefined, get: FactGetter): DeleteSite[] {
+  const { line, parse } = homedOf(spelled, spelledParse, home)
   const isLinear = isLinearLine(line)
   const assigned = parse.statements.flatMap(s => [...s.assignments, ...(ENV_SETTERS.has(s.name) ? s.args : [])])
   const isMoved = parse.unknowns.length > 0 || assigned.some(word => GIT_ENV_MOVES.has(word.split(/\+?=/)[0] as string))
-  const tildeHome = home?.startsWith('/') && !/["'\\]/.test(line) && !/\bHOME\b/.test(line) ? home : undefined
   let cwds: (string | undefined)[] = [cwd]
   const sites: DeleteSite[] = []
   for (const s of parse.statements) {
     if (movesFolder(s)) {
-      cwds = cwdsAfter(s, cwds, isLinear, get, tildeHome)
+      cwds = cwdsAfter(s, cwds, isLinear, get, undefined)
       continue
     }
     const branches = deletedBranchesOf(s)
     if (branches.length === 0) continue
     const isUnread = isMoved || !s.isPlaced || s.source !== 'line' || s.wrappers.length > 0
     const dirOf = (at: string | undefined): string | undefined => {
-      const found = gitDirectory(s.args, at, tildeHome)
+      const found = gitDirectory(s.args, at)
       return 'dir' in found ? found.dir : undefined
     }
     const dirs = isUnread ? [undefined] : cwds.map(dirOf)

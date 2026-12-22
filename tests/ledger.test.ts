@@ -1963,6 +1963,30 @@ describe('a branch delete that names its repository with a tilde gets the verdic
     })
   }
 
+  for (const [spelled, full] of [
+    ['cd ~/src/other && git branch -D review/1 && echo "done"', `cd ${HOMED} && git branch -D review/1 && echo "done"`],
+    ["git -C ~/src/other branch -D 'review/1'", `git -C ${HOMED} branch -D 'review/1'`],
+    ['cd ~/src/other && git branch -D review/1 && echo $HOME', `cd ${HOMED} && git branch -D review/1 && echo $HOME`],
+    ['cd ~/src/other && git branch -D "review/1" && echo "~ is home"', `cd ${HOMED} && git branch -D "review/1" && echo "~ is home"`],
+    ['(cd ~/src/other; git branch -D review/1)', `(cd ${HOMED}; git branch -D review/1)`],
+  ] as const) {
+    for (const [why, change, text] of [
+      ['commits of its own', { tip: 'c10' }, 'holds commits of its own'],
+      ['a dirty tree', { status: ' M a.ts\n' }, 'still holds a change or an untracked file'],
+      ['nothing of its own', {}, undefined],
+    ] as const) {
+      test(`${JSON.stringify(spelled)}, with a quote or HOME elsewhere on the line, gets the verdict of ${JSON.stringify(full)} for ${why}`, async ($, on) => {
+        const b = await outside($, on, clones(change))
+        seed(b, [review()])
+        b.files.set(OUT_TREE, '')
+        for (const line of [spelled, full]) {
+          const answer = await bash($, b, line)
+          expect([line, answer.reached, answer.deny?.includes(UNPLACED) ?? false, text === undefined || (answer.deny?.includes(text) ?? false)]).toEqual([line, text === undefined, false, true])
+        }
+      })
+    }
+  }
+
   for (const line of ['git -C ~/proj branch -D review/1', `git -C ${PROJECT} branch -D review/1`, 'cd ~/proj && git branch -D review/1']) {
     test(`the project delete ${JSON.stringify(line)} runs beside a recorded branch of the same name in another clone`, async ($, on) => {
       const b = await outside($, on, clones({ tip: 'c10' }))
@@ -2001,6 +2025,12 @@ describe('a branch delete that names its repository with a tilde gets the verdic
     'export HOME=/Users/tester && git -C ~/src/other branch -D review/1',
     'unset HOME; git -C ~/src/other branch -D review/1',
     'cd /repo && HOME=/Users/tester cd ~/src/other && git branch -D review/1',
+    'git -C ~"/src/other" branch -D review/1',
+    "cd ~'/src/other' && git branch -D review/1",
+    'cd \\~/src/other && git branch -D review/1',
+    'cd ~/src/other && git -C "~/src/other" branch -D review/1',
+    'declare HOME=/Users/tester; cd ~/src/other && git branch -D review/1',
+    'HOME+=/x; git -C ~/src/other branch -D review/1',
   ]) {
     test(`${JSON.stringify(line)} stays unplaced, and is refused while the recorded branch exists`, async ($, on) => {
       const b = await outside($, on, clones())

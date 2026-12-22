@@ -2,6 +2,7 @@ import type { WorkbenchCallerLane as CallerLane, WorkbenchShellParse as ShellPar
 
 export const LEDGER_FILE = '.claude-workbench/provisioning/ledger.json'
 export const MAX_DATABASE = 55
+export const HOOKS_OFF = 'core.hooksPath=/dev/null'
 export const ROOT_FORM = '~/Developer/worktrees/<project>/<unit>'
 export const NAME_FORM = 'wt_<project>_<unit>_testing'
 export const LOCK_TRIES = 40
@@ -28,7 +29,9 @@ export type LedgerCommand =
   | { kind: 'remove'; dir: string | undefined; path: string }
   | { kind: 'create'; name: string; connection: string }
   | { kind: 'drop'; name: string; connection: string }
-  | { kind: 'branch-delete'; branches: readonly string[] }
+  | { kind: 'branch-delete'; branches: readonly string[]; dir: string | undefined | null }
+
+export type DeleteFact = { entry: LedgerEntry; tip: string | undefined; tree: 'gone' | 'clean' | 'dirty' }
 
 type Edit = (entries: readonly LedgerEntry[]) => LedgerEntry[]
 
@@ -47,6 +50,8 @@ export type LedgerFacts = {
   names: Readonly<Record<string, string>>
   rootProblem: string | undefined
   start?: string | undefined
+  cloneProblem?: string | undefined
+  deletes?: readonly DeleteFact[] | 'unplaced'
 }
 
 export const LEDGER_RULES =
@@ -56,11 +61,15 @@ export const LEDGER_RULES =
   "The accepted lines, each alone, run in the project folder or with git -C <project folder>: `git worktree add -b <branch> <path> [<base>]`, `git worktree remove <path>`, " +
   "`createdb <name>` or `psql -c 'CREATE DATABASE \"<name>\"'`, and `psql -c 'DROP DATABASE \"<name>\"'`. " +
   'A database line may also carry -h, -p, -U and -w, and psql -d. A drop must carry the same -h, -p and -U as the create. ' +
+  `A worktree line may also carry exactly -c ${HOOKS_OFF} beside its -C, once, in either order, so no hook the repository ships runs. ` +
   'Create the worktree first: its unit database name is reserved with it. ' +
+  'The main session may also add and remove a unit of another local clone, with git -C <absolute clone path> on both lines. The path must be the main checkout of the clone, not a linked worktree or a subfolder, and <project> is then the name of that clone\'s folder. ' +
+  'The guard reserves no test database for a unit of another clone. ' +
   'A session creates a unit database, removes a unit worktree or drops a unit database only for a unit it recorded itself in the provisioning ledger. Mike cleans up the units of other sessions. ' +
   'Once a unit a session recorded has landed, that session tears it down itself, without asking Mike: it removes the worktree, deletes the branch with git branch -D, then drops the database if it created one. ' +
   'A unit has landed only when its tree is clean and its branch is merged into HEAD, or squash-landed: every file the branch changed matches the tree HEAD has committed, so a squash that waits for its commit has not landed. Never delete a unit branch that has not landed. ' +
-  'The main session deletes a branch with git branch -d or -D, and a sub-agent may not delete a unit branch. ' +
+  'A review branch never lands. Delete one with git branch -D only when its tree is gone or clean and the branch still points at the commit its add started from, so it holds no commit of its own. ' +
+  'The main session deletes a branch with git branch -d or -D, and a sub-agent may not delete a unit branch. For a unit of another clone, the guard checks the delete itself: the unit must be this session\'s, its tree gone or clean, and its branch still at its start. ' +
   'A sub-agent provisions nothing: it reports the need to its orchestrator. ' +
   'For anything else, stop and ask Mike, who runs the command himself with the ! prefix. ' +
   'Read-only commands still run: git worktree list, psql -c "SELECT ...", mysqladmin status.'
@@ -153,9 +162,17 @@ const plainStatementOf = (parse: ShellParse): Statement | undefined => {
 
 const isOperand = (word: string | undefined): word is string => word !== undefined && word !== '' && !word.startsWith('-')
 
+function gitDirOf(s: Statement): string | undefined | null {
+  const globals = s.args.slice(0, Math.max(s.subcommandAt, 0))
+  const options = globals.filter((_, at) => at % 2 === 0)
+  const isOwn = (option: string, at: number): boolean => option === '-C' || (option === '-c' && globals[at * 2 + 1] === HOOKS_OFF)
+  if (s.subcommandAt < 0 || globals.length % 2 !== 0 || new Set(options).size !== options.length || !options.every(isOwn)) return null
+  return globals[options.indexOf('-C') * 2 + 1]
+}
+
 function gitCommandOf(s: Statement): LedgerCommand | undefined {
   const { args, subcommandAt } = s
-  const dir = subcommandAt === 2 && args[0] === '-C' ? args[1] : subcommandAt === 0 ? undefined : null
+  const dir = gitDirOf(s)
   if (dir === null) return undefined
   const [sub, ...rest] = args.slice(subcommandAt)
   if (sub === 'worktree' && rest[0] === 'add' && rest[1] === '-b' && (rest.length === 4 || rest.length === 5) && rest.slice(2).every(isOperand)) {
@@ -228,7 +245,7 @@ export function ledgerCommandOf(parse: ShellParse): LedgerCommand | undefined {
   const command = s === undefined ? undefined : s.name === 'git' ? gitCommandOf(s) : databaseCommandOf(s)
   if (command !== undefined) return command
   const branches = branchDeletesOf(parse)
-  return branches.length === 0 ? undefined : { kind: 'branch-delete', branches }
+  return branches.length === 0 ? undefined : { kind: 'branch-delete', branches, dir: s?.name === 'git' ? gitDirOf(s) : null }
 }
 
 export const isProvisioningLine = (command: LedgerCommand | undefined): boolean => command !== undefined && command.kind !== 'branch-delete'
@@ -262,11 +279,15 @@ export const isCleaned = (entry: LedgerEntry): boolean => entry.worktree === nul
 export const isUnitForm = (entry: LedgerEntry, home: string | undefined, project: string): boolean =>
   entry.project === project && entry.worktree !== null && unitOf(entry.worktree, home, project) === entry.unit
 
-const treeLineOf = (entry: LedgerEntry): string => `git -C ${entry.project} worktree remove ${entry.worktree}`
-const branchLineOf = (entry: LedgerEntry): string => `git -C ${entry.project} branch -D ${entry.branch}`
+export const isOutsideForm = (entry: LedgerEntry): boolean => entry.database === ''
+
+const gitLineOf = (project: string, isOutside: boolean): string => `git -C ${project}${isOutside ? ` -c ${HOOKS_OFF}` : ''}`
+const gitAtOf = (entry: LedgerEntry): string => gitLineOf(entry.project, isOutsideForm(entry))
+const treeLineOf = (entry: LedgerEntry): string => `${gitAtOf(entry)} worktree remove ${entry.worktree}`
+const branchLineOf = (entry: LedgerEntry): string => `${gitAtOf(entry)} branch -D ${entry.branch}`
 const databaseLineOf = (entry: LedgerEntry): string => ['psql', entry.connection, `-c 'DROP DATABASE "${entry.database}"'`].filter(Boolean).join(' ')
 const treeCleanupOf = (entry: LedgerEntry): string => `! ${treeLineOf(entry)}`
-const branchCleanupOf = (entry: LedgerEntry): string => `! git -C ${entry.project} branch -d ${entry.branch}`
+const branchCleanupOf = (entry: LedgerEntry, isAtStart: boolean): string => `! ${gitAtOf(entry)} branch -${isAtStart ? 'D' : 'd'} ${entry.branch}`
 const databaseCleanupOf = (entry: LedgerEntry): string => `! ${databaseLineOf(entry)}`
 
 const otherSessionRefusal = (what: string, entry: LedgerEntry, advice: string): { deny: string } =>
@@ -277,10 +298,57 @@ const otherSessionRefusal = (what: string, entry: LedgerEntry, advice: string): 
 
 const cleanupAdviceOf = (cleanup: string): string => `Remove nothing. Report it to Mike, who cleans it up himself with the ! prefix: ${cleanup}`
 
+const isAtOrInside = (path: string, dir: string): boolean => path === dir || path.startsWith(`${dir}/`)
+
+export function placeOf(dir: string | undefined, project: string, cwd: string): string | undefined {
+  const place = normalPathOf(dir ?? cwd)
+  return place === project ? project : dir === undefined ? undefined : place
+}
+
+export function outsideDeletesOf(command: { branches: readonly string[]; dir: string | undefined | null }, entries: readonly LedgerEntry[], project: string, cwd: string): LedgerEntry[] | 'unplaced' {
+  const names = command.branches.map(branch => branch.toLowerCase())
+  const named = entries.filter(entry => entry.project !== project && names.includes(entry.branch.toLowerCase()))
+  if (named.length === 0) return []
+  const place = command.dir === null ? undefined : normalPathOf(command.dir ?? cwd)
+  if (place === undefined) return 'unplaced'
+  if (isAtOrInside(place, project)) return []
+  return named.filter(entry => isAtOrInside(place, entry.project) || (entry.worktree !== null && isAtOrInside(place, entry.worktree)))
+}
+
+function deleteRefusalOf({ entry, tip, tree }: DeleteFact, facts: LedgerFacts): { deny: string } | undefined {
+  const teardown = `${gitAtOf(entry)} worktree remove ${entry.worktree}`
+  if (entry.session !== facts.session) return otherSessionRefusal(`the branch ${entry.branch} in ${entry.project}`, entry, cleanupAdviceOf(branchCleanupOf(entry, tip !== undefined && tip === entry.start)))
+  if (entry.worktree !== null && !isUnitForm(entry, facts.home, entry.project)) {
+    return refusal(`the provisioning ledger entry for the branch ${entry.branch} names ${entry.worktree}, which is not a unit folder under the worktree root of ${entry.project}`, 'Delete nothing. Report the entry to Mike.')
+  }
+  if (tree === 'dirty') {
+    return refusal(`the unit worktree ${entry.worktree} still holds a change or an untracked file, or its status cannot be read, so deleting ${entry.branch} could lose work`, `Remove the tree first with ${teardown}, which git refuses while the tree holds changes. If it holds work, report it to Mike.`)
+  }
+  if (entry.start === undefined || tip === undefined) {
+    return refusal(`the guard cannot read whether the branch ${entry.branch} in ${entry.project} still points at the commit its add started from`, 'If the branch is already gone, nothing is left to delete. Otherwise delete nothing, and report it to Mike.')
+  }
+  if (tip !== entry.start) {
+    return refusal(`the branch ${entry.branch} in ${entry.project} holds commits of its own: it points at ${tip}, and its add started it at ${entry.start}`, 'Delete nothing. Report the branch to Mike, because those commits may be work.')
+  }
+  return undefined
+}
+
 export function ledgerPlanOf(command: LedgerCommand, facts: LedgerFacts, read: LedgerRead, path: string): LedgerPlan {
   const isMain = facts.lane === 'main'
   if (command.kind === 'branch-delete') {
-    if (isMain) return 'pass'
+    if (isMain) {
+      if (facts.deletes === 'unplaced') {
+        return refusal(
+          `this line deletes ${command.branches.join(', ')}, a branch name the provisioning ledger recorded for a unit of another clone, and the guard cannot tell which repository the delete runs in`,
+          'Delete it alone on its line, as git -C <absolute clone path> branch -D <branch>.',
+        )
+      }
+      for (const fact of facts.deletes ?? []) {
+        const denied = deleteRefusalOf(fact, facts)
+        if (denied !== undefined) return denied
+      }
+      return 'pass'
+    }
     if ('corrupt' in read) return corruptRefusal(path, read.corrupt)
     const owned = command.branches.filter(branch => read.entries.some(entry => entry.branch === branch))
     return owned.length === 0 ? 'pass' : refusal(`a sub-agent may not delete ${owned.join(', ')}, a unit branch the provisioning ledger recorded`, SUBAGENT_ADVICE)
@@ -289,48 +357,67 @@ export function ledgerPlanOf(command: LedgerCommand, facts: LedgerFacts, read: L
   if ('corrupt' in read) return corruptRefusal(path, read.corrupt)
   const entries = read.entries
   const isProject = (entry: LedgerEntry): boolean => entry.project === facts.project
-  const root = facts.home === undefined ? ROOT_FORM : rootOf(facts.home, facts.project)
   if (command.kind === 'add' || command.kind === 'remove') {
     const dir = command.dir ?? facts.cwd
-    if (normalPathOf(dir) !== facts.project) return refusal(`this git worktree ${command.kind} runs in ${dir}, not in the session's project folder ${facts.project}`, `Run it as git -C ${facts.project} worktree ${command.kind} ...`)
+    const owner = placeOf(command.dir, facts.project, facts.cwd)
+    if (owner === undefined) {
+      return refusal(
+        `this git worktree ${command.kind} runs in ${dir}, not in the session's project folder ${facts.project}, and names no other clone by its absolute path`,
+        `Run it as git -C ${facts.project} worktree ${command.kind} ..., or as git -C <absolute clone path> worktree ${command.kind} ... for a unit of another clone.`,
+      )
+    }
+    const isOutside = owner !== facts.project
+    const root = facts.home === undefined ? ROOT_FORM : rootOf(facts.home, owner)
+    const rootName = isOutside ? `the worktree root of the clone ${owner}` : "this project's worktree root"
+    if (isOutside && command.kind === 'add' && facts.cloneProblem !== undefined) {
+      return refusal(facts.cloneProblem, 'Name the main checkout of the clone with git -C: the folder whose own .git holds the repository.')
+    }
     if (facts.rootProblem !== undefined) return refusal(facts.rootProblem, 'Point the root link at one of those roots, or ask Mike.')
-  }
-  if (command.kind === 'add') {
-    const unit = unitOf(command.path, facts.home, facts.project)
-    if (unit === undefined || facts.database === undefined) return refusal(`${command.path} is not a unit folder directly under this project's worktree root ${root}`, 'Pick one new folder under that root.')
-    if (!facts.isRealTree) return refusal(`the real path of ${command.path} leaves the worktree root ${root} through a symbolic link`, 'Pick a unit folder whose path holds no link below the root.')
-    const worktree = normalPathOf(command.path) as string
-    if (facts.isPathTaken) return refusal(`${worktree} already exists, and a tree made by hand may be there`, 'Pick a unit folder that does not exist yet.')
-    const taken = entries.find(entry => !isCleaned(entry) && (entry.worktree === worktree || entry.database === facts.database))
-    if (taken !== undefined) return refusal(`the provisioning ledger already holds ${taken.worktree === worktree ? worktree : `the database name ${facts.database}`}`, 'Pick another unit folder name.')
-    const entry: LedgerEntry = {
-      project: facts.project,
-      session: facts.session,
-      createdAt: facts.now,
-      unit,
-      worktree,
-      branch: command.branch,
-      database: facts.database,
-      connection: '',
-      isDatabaseCreated: false,
-      ...(facts.start === undefined ? {} : { start: facts.start }),
+    if (command.kind === 'add') {
+      const unit = unitOf(command.path, facts.home, owner)
+      if (unit === undefined || (!isOutside && facts.database === undefined)) return refusal(`${command.path} is not a unit folder directly under ${rootName} ${root}`, 'Pick one new folder under that root.')
+      if (isOutside && facts.start === undefined) {
+        return refusal(
+          `the commit ${command.base ?? 'HEAD'} cannot be read in ${owner}, so the ledger could not later tell whether the branch holds commits of its own`,
+          'Fetch the commit into that clone first, or name a base that resolves there.',
+        )
+      }
+      if (!facts.isRealTree) return refusal(`the real path of ${command.path} leaves the worktree root ${root} through a symbolic link`, 'Pick a unit folder whose path holds no link below the root.')
+      const worktree = normalPathOf(command.path) as string
+      if (facts.isPathTaken) return refusal(`${worktree} already exists, and a tree made by hand may be there`, 'Pick a unit folder that does not exist yet.')
+      const database = isOutside ? '' : (facts.database as string)
+      const taken = entries.find(entry => !isCleaned(entry) && (entry.worktree === worktree || (database !== '' && entry.database === database)))
+      if (taken !== undefined) return refusal(`the provisioning ledger already holds ${taken.worktree === worktree ? worktree : `the database name ${database}`}`, 'Pick another unit folder name.')
+      const entry: LedgerEntry = {
+        project: owner,
+        session: facts.session,
+        createdAt: facts.now,
+        unit,
+        worktree,
+        branch: command.branch,
+        database,
+        connection: '',
+        isDatabaseCreated: false,
+        ...(facts.start === undefined ? {} : { start: facts.start }),
+      }
+      const isThis = (other: LedgerEntry): boolean => other.worktree === worktree && other.session === facts.session && other.createdAt === facts.now
+      const git = gitLineOf(owner, isOutside)
+      return {
+        before: current => [...current, entry],
+        failed: current => without(current, isThis),
+        advise: isOutside
+          ? `Provisioning ledger: recorded the worktree ${worktree} on the branch ${command.branch}, for the clone ${owner}. Once you are done with it, tear it down yourself, without asking Mike: ${git} worktree remove ${worktree}, then ${git} branch -D ${command.branch}. The guard lets that delete run only while the tree is gone or clean and the branch still points at ${facts.start}, the commit it started from.`
+          : `Provisioning ledger: recorded the worktree ${worktree} on the unit branch ${command.branch}. Its unit test database name is ${facts.database}. Create it with createdb ${facts.database} when the unit needs one. Once the unit has landed, tear it down yourself, without asking Mike: git -C ${facts.project} worktree remove ${worktree}, then git -C ${facts.project} branch -D ${command.branch}, then psql -c 'DROP DATABASE "${facts.database}"' with the create's -h, -p and -U, if you created it.`,
+        stale: `git failed, so ${worktree} does not exist, yet its entry stays in the ledger. It holds no tree, so the session-start leftover check drops it after ten minutes`,
+      }
     }
-    const isThis = (other: LedgerEntry): boolean => other.worktree === worktree && other.session === facts.session && other.createdAt === facts.now
-    return {
-      before: current => [...current, entry],
-      failed: current => without(current, isThis),
-      advise: `Provisioning ledger: recorded the worktree ${worktree} on the unit branch ${command.branch}. Its unit test database name is ${facts.database}. Create it with createdb ${facts.database} when the unit needs one. Once the unit has landed, tear it down yourself, without asking Mike: git -C ${facts.project} worktree remove ${worktree}, then git -C ${facts.project} branch -D ${command.branch}, then psql -c 'DROP DATABASE "${facts.database}"' with the create's -h, -p and -U, if you created it.`,
-      stale: `git failed, so ${worktree} does not exist, yet its entry stays in the ledger. It holds no tree, so the session-start leftover check drops it after ten minutes`,
-    }
-  }
-  if (command.kind === 'remove') {
     const worktree = normalPathOf(command.path)
-    const isRecorded = (entry: LedgerEntry): boolean => worktree !== undefined && entry.worktree === worktree && isUnitForm(entry, facts.home, facts.project)
+    const isRecorded = (entry: LedgerEntry): boolean => worktree !== undefined && entry.worktree === worktree && isUnitForm(entry, facts.home, owner)
     const isOwned = (entry: LedgerEntry): boolean => isRecorded(entry) && entry.session === facts.session
     if (!entries.some(isOwned)) {
       const foreign = entries.find(isRecorded)
       return foreign === undefined
-        ? refusal(`the provisioning ledger holds no unit worktree ${command.path} for this project, so it was not made through the ledger`, 'Leave it in place, and name the exact path the add used if it was.')
+        ? refusal(`the provisioning ledger holds no unit worktree ${command.path} for ${isOutside ? `the clone ${owner}` : 'this project'}, so it was not made through the ledger`, 'Leave it in place, and name the exact path and clone the add used if it was.')
         : otherSessionRefusal(`the unit worktree ${worktree}`, foreign, cleanupAdviceOf(treeCleanupOf(foreign)))
     }
     if (!facts.isRealTree) return refusal(`the real path of ${command.path} is no longer the unit folder under ${root}: a symbolic link stands in its place or above it`, 'Leave it in place, and report it to Mike.')
@@ -383,13 +470,13 @@ export function namesUnitBranch(ref: string, branches: readonly string[]): boole
   return branches.some(branch => name === branch || name.endsWith(`/${branch}`))
 }
 
-export type Leftover = { entry: LedgerEntry; hasTree: boolean; hasBranch: boolean }
+export type Leftover = { entry: LedgerEntry; hasTree: boolean; hasBranch: boolean; isAtStart: boolean }
 
 export function leftoverBlockOf(leftovers: readonly Leftover[]): string | undefined {
   if (leftovers.length === 0) return undefined
-  const lines = leftovers.map(({ entry, hasTree, hasBranch }) => {
+  const lines = leftovers.map(({ entry, hasTree, hasBranch, isAtStart }) => {
     const parts = [hasTree ? `worktree ${entry.worktree}` : '', hasBranch ? `branch ${entry.branch}` : '', entry.isDatabaseCreated ? `database ${entry.database}` : ''].filter(Boolean)
-    const cleanups = [hasTree ? treeCleanupOf(entry) : '', hasBranch ? branchCleanupOf(entry) : '', entry.isDatabaseCreated ? databaseCleanupOf(entry) : ''].filter(Boolean)
+    const cleanups = [hasTree ? treeCleanupOf(entry) : '', hasBranch ? branchCleanupOf(entry, isAtStart) : '', entry.isDatabaseCreated ? databaseCleanupOf(entry) : ''].filter(Boolean)
     return [
       `- ${parts.join(', ')} (project ${entry.project}, recorded by session ${entry.session} at ${new Date(entry.createdAt).toISOString()}). Mike runs:`,
       ...cleanups.map(line => `  - \`${line}\``),

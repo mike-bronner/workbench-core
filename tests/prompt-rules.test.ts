@@ -480,10 +480,19 @@ describe('the working rules on tearing down provisioned units', () => {
     expect(teardown).toContain('A unit that created no test database has none to drop.')
   })
 
+  test('a review unit and a unit of another clone are torn down with their own checks, and the row names the other clone', () => {
+    const row = RULES.split('\n').find(line => line.startsWith('| Provisioning guard |')) ?? ''
+    expect(row).toContain("The main session may also create a worktree from another local clone, with `git -C <absolute path of the clone's main checkout>`, under `~/Developer/worktrees/<that clone's folder name>/<unit>`, with no test database.")
+    expect(row).toContain('A worktree line may carry exactly `-c core.hooksPath=/dev/null`.')
+    const teardown = RULES.split('\n').find(line => line.startsWith('- Tear down every unit')) ?? ''
+    expect(teardown).toContain('A review branch never lands, so also tear down a review unit once its tree is clean and its branch still points at the commit its add started from, with no commit of its own.')
+    expect(teardown).toContain('For a unit of another clone, run the same two lines with `git -C <clone folder> -c core.hooksPath=/dev/null`, and the guard checks the branch delete itself.')
+  })
+
   test('the units other sessions recorded are left for Mike, and the leftover report keeps its words', () => {
     expect(RULES).toContain('- Units that other sessions recorded are left for Mike. Remove none of them, and report them to Mike as the leftover list says.')
     const entry: LedgerEntry = { project: '/p', session: 's', createdAt: 0, unit: 'u', worktree: '/w', branch: 'b', database: 'd', connection: '', isDatabaseCreated: false }
-    expect(leftoverBlockOf([{ entry, hasTree: true, hasBranch: false }])).toContain('Other sessions recorded these units, and their trees, branches or databases still exist. Each unit belongs to the session that recorded it, so remove nothing and run none of these commands. Report the list to Mike. He decides when a unit is no longer in use, and cleans it up himself with the ! prefix.')
+    expect(leftoverBlockOf([{ entry, hasTree: true, hasBranch: false, isAtStart: false }])).toContain('Other sessions recorded these units, and their trees, branches or databases still exist. Each unit belongs to the session that recorded it, so remove nothing and run none of these commands. Report the list to Mike. He decides when a unit is no longer in use, and cleans it up himself with the ! prefix.')
   })
 })
 

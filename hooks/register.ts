@@ -236,16 +236,19 @@ import {
   toolSearchRoots,
 } from './mods/guards'
 import type { CwdPlace, SearchRoot } from './mods/guards'
-import type { Landed, LedgerCommand, LedgerEntry, LedgerRead, Leftover } from './mods/ledger'
+import type { DeleteFact, Landed, LedgerCommand, LedgerEntry, LedgerRead, Leftover } from './mods/ledger'
 import {
   BACKGROUND_REFUSAL,
+  HOOKS_OFF,
   LEDGER_FILE,
   LOCK_TRIES,
   LOCK_WAIT_MS,
   PRUNE_AFTER_MS,
   corruptRefusal,
   lockedRefusal,
+  isOutsideForm,
   isProvisioningLine,
+  isUnitForm,
   ledgerCommandOf,
   ledgerOf,
   ledgerPathOf,
@@ -255,7 +258,9 @@ import {
   leftoverCorruptOf,
   namesUnitBranch,
   normalPathOf,
+  outsideDeletesOf,
   ownUnitsOf,
+  placeOf,
   rootOf,
   staleNoteOf,
   teardownReasonOf,
@@ -1998,27 +2003,61 @@ async function isRealUnit($: EngineInterface, home: string, project: string, uni
   return (await realPathOf($, normalPathOf(path) ?? path)) === `${await realPathOf($, rootOf(home, project))}/${unit}`
 }
 
+const quietGitOf = ($: EngineInterface, dir: string, args: readonly string[]): Promise<{ exitCode: number; stdout: string } | undefined> =>
+  $.process.run(['git', '-C', dir, '-c', HOOKS_OFF, ...args], { timeoutMs: 5_000 }).then(({ exitCode, stdout }) => ({ exitCode, stdout }), () => undefined)
+
+async function cloneProblemOf($: EngineInterface, clone: string): Promise<string | undefined> {
+  const read = await quietGitOf($, clone, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'])
+  const [top, gitDir, common] = read?.exitCode === 0 ? read.stdout.trim().split('\n') : []
+  if (top === undefined || gitDir === undefined || common === undefined) return `${clone} is not a git checkout the guard can read`
+  if (top !== (await realPathOf($, clone))) return `${clone} is not the top folder of its checkout, which is ${top}`
+  return gitDir === common ? undefined : `${clone} is a linked worktree of the repository at ${common}, not the main checkout of a clone`
+}
+
+async function deleteFactsOf($: EngineInterface, entries: readonly LedgerEntry[], home: string, session: string): Promise<DeleteFact[]> {
+  const facts: DeleteFact[] = []
+  for (const entry of entries) {
+    const read = await quietGitOf($, entry.project, ['rev-parse', '--verify', '-q', `refs/heads/${entry.branch}`])
+    const tip = read?.exitCode === 0 ? read.stdout.trim() || undefined : undefined
+    const hasTree = entry.worktree !== null && (await $.fs.exists(entry.worktree).catch(() => true))
+    const isReadable = hasTree && entry.session === session && isUnitForm(entry, home, entry.project)
+    const status = isReadable ? await quietGitOf($, entry.worktree as string, ['status', '--porcelain']) : undefined
+    facts.push({ entry, tip, tree: !hasTree ? 'gone' : status?.exitCode === 0 && status.stdout.trim() === '' ? 'clean' : 'dirty' })
+  }
+  return facts
+}
+
 async function ledgerCall($: EngineInterface, e: { command: string; agentId?: string; run_in_background?: boolean }, command: LedgerCommand, next: (e: never) => Promise<ToolCallResult>): Promise<ToolCallResult> {
   const lane = await $.workbench.callerLane(e.agentId === undefined ? {} : { agentId: e.agentId }).catch((): WorkbenchCallerLane => 'sub-agent')
-  if (lane === 'main' && command.kind === 'branch-delete') return next(e as never)
   const home = await $.env.get('HOME')
+  if (lane === 'main' && command.kind === 'branch-delete' && !home) return next(e as never)
   if (!home) return corruptRefusal(`~/${LEDGER_FILE}`, 'HOME is not set, so the file cannot be named')
   const path = ledgerPathOf(home)
   const project = await $.session.root()
+  const cwd = await $.session.cwd()
   const isTreeLine = command.kind === 'add' || command.kind === 'remove'
-  const unit = isTreeLine ? unitOf(command.path, home, project) : undefined
-  const database = command.kind === 'add' && unit !== undefined ? await unitDatabaseOf(project, unit) : undefined
+  const owner = isTreeLine ? (placeOf(command.dir, project, cwd) ?? project) : project
+  const isOutside = owner !== project
+  const unit = isTreeLine ? unitOf(command.path, home, owner) : undefined
+  const database = command.kind === 'add' && unit !== undefined && !isOutside ? await unitDatabaseOf(project, unit) : undefined
   const target = command.kind === 'add' && unit !== undefined ? normalPathOf(command.path) : undefined
   const isPathTaken = target !== undefined && (await $.fs.stat(target).then(() => true, () => false))
-  const isRealTree = isTreeLine && unit !== undefined ? await isRealUnit($, home, project, unit, command.path) : true
+  const isRealTree = isTreeLine && unit !== undefined ? await isRealUnit($, home, owner, unit, command.path) : true
   const read = lane === 'main' || command.kind === 'branch-delete' ? await ledgerRead($, path) : { entries: [] }
+  if (lane === 'main' && command.kind === 'branch-delete' && 'corrupt' in read) return next(e as never)
   const names: Record<string, string> = {}
   if ((command.kind === 'create' || command.kind === 'drop') && 'entries' in read) {
     for (const entry of read.entries.filter(other => other.project === project)) names[entry.unit] = await unitDatabaseOf(project, entry.unit)
   }
-  const rootProblem = isTreeLine ? await rootProblemOf($, home, project) : undefined
-  const start = command.kind === 'add' && lane === 'main' ? await gitOut($, project, ['rev-parse', '--verify', '-q', `${command.base ?? 'HEAD'}^{commit}`]) : undefined
-  const facts = { lane, home, project, cwd: await $.session.cwd(), session: await $.session.id(), now: await $.clock.now(), isPathTaken, isRealTree, database, names, rootProblem, start }
+  const rootProblem = isTreeLine ? await rootProblemOf($, home, owner) : undefined
+  const isAdd = command.kind === 'add' && lane === 'main'
+  const cloneProblem = isAdd && isOutside ? await cloneProblemOf($, owner) : undefined
+  const startArgs = command.kind === 'add' ? ['rev-parse', '--verify', '-q', `${command.base ?? 'HEAD'}^{commit}`] : []
+  const start = !isAdd || cloneProblem !== undefined ? undefined : isOutside ? await quietGitOf($, owner, startArgs).then(out => (out?.exitCode === 0 ? out.stdout.trim() || undefined : undefined)) : await gitOut($, project, startArgs)
+  const outside = lane === 'main' && command.kind === 'branch-delete' && 'entries' in read ? outsideDeletesOf(command, read.entries, project, cwd) : []
+  const session = await $.session.id()
+  const deletes = outside === 'unplaced' ? outside : await deleteFactsOf($, outside, home, session)
+  const facts = { lane, home, project, cwd, session, now: await $.clock.now(), isPathTaken, isRealTree, database, names, rootProblem, start, cloneProblem, deletes }
   const plan = ledgerPlanOf(command, facts, read, path)
   if (plan === 'pass') return next(e as never)
   if ('deny' in plan) return plan
@@ -2045,10 +2084,11 @@ async function leftoverBlock($: EngineInterface): Promise<string | undefined> {
   const gone: LedgerEntry[] = []
   for (const entry of read.entries.filter(other => other.session !== session && now - other.createdAt >= PRUNE_AFTER_MS)) {
     const hasTree = entry.worktree !== null && (await $.fs.stat(entry.worktree).then(() => true, () => false))
-    const hasBranch = await $.process
-      .run(['git', '-C', entry.project, 'rev-parse', '--verify', '--quiet', `refs/heads/${entry.branch}`], { timeoutMs: 5_000 })
-      .then(({ exitCode }) => exitCode === 0, () => true)
-    if (hasTree || hasBranch || entry.isDatabaseCreated) leftovers.push({ entry, hasTree, hasBranch })
+    const tipArgs = ['rev-parse', '--verify', '--quiet', `refs/heads/${entry.branch}`]
+    const tip = await (isOutsideForm(entry) ? quietGitOf($, entry.project, tipArgs) : $.process.run(['git', '-C', entry.project, ...tipArgs], { timeoutMs: 5_000 })).catch(() => undefined)
+    const hasBranch = tip === undefined || tip.exitCode === 0
+    const isAtStart = tip?.exitCode === 0 && entry.start !== undefined && tip.stdout.trim() === entry.start
+    if (hasTree || hasBranch || entry.isDatabaseCreated) leftovers.push({ entry, hasTree, hasBranch, isAtStart })
     else gone.push(entry)
   }
   const isGone = (entry: LedgerEntry): boolean => gone.some(other => other.session === entry.session && other.createdAt === entry.createdAt && other.worktree === entry.worktree)

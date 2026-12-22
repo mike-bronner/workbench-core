@@ -251,7 +251,7 @@ function gitParts(args: readonly string[]): GitParts {
 const join = (base: string, path: string): string => (path.startsWith('/') ? path : `${base.replace(/\/+$/, '')}/${path}`)
 
 // The folder git starts in, or why it is unknown.
-export function gitDirectory(args: readonly string[], cwd: string | undefined): { dir: string } | { why: string } {
+export function gitDirectory(args: readonly string[], cwd: string | undefined, home?: string): { dir: string } | { why: string } {
   const { chdirs, isOpaque } = gitParts(args)
   if (isOpaque) {
     return {
@@ -259,7 +259,8 @@ export function gitDirectory(args: readonly string[], cwd: string | undefined): 
     }
   }
   let dir = cwd
-  for (const chdir of chdirs) {
+  for (const spelled of chdirs) {
+    const chdir = home !== undefined && (spelled === '~' || spelled.startsWith('~/')) ? home + spelled.slice(1) : spelled
     if (!isReadable(chdir) || chdir.startsWith('~')) return { why: `its -C folder "${chdir}" holds a variable, a glob, a substitution or a tilde` }
     if (chdir.startsWith('/')) dir = chdir
     else if (dir !== undefined) dir = join(dir, chdir)

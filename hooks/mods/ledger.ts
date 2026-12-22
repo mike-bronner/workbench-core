@@ -252,18 +252,19 @@ export function deleteSitesOf(line: string, parse: ShellParse, cwd: string, home
   const isLinear = isLinearLine(line)
   const assigned = parse.statements.flatMap(s => [...s.assignments, ...(ENV_SETTERS.has(s.name) ? s.args : [])])
   const isMoved = parse.unknowns.length > 0 || assigned.some(word => GIT_ENV_MOVES.has(word.split(/\+?=/)[0] as string))
+  const tildeHome = home?.startsWith('/') && !/["'\\]/.test(line) && !/\bHOME\b/.test(line) ? home : undefined
   let cwds: (string | undefined)[] = [cwd]
   const sites: DeleteSite[] = []
   for (const s of parse.statements) {
     if (movesFolder(s)) {
-      cwds = cwdsAfter(s, cwds, isLinear, get, home)
+      cwds = cwdsAfter(s, cwds, isLinear, get, tildeHome)
       continue
     }
     const branches = deletedBranchesOf(s)
     if (branches.length === 0) continue
     const isUnread = isMoved || !s.isPlaced || s.source !== 'line' || s.wrappers.length > 0
     const dirOf = (at: string | undefined): string | undefined => {
-      const found = gitDirectory(s.args, at)
+      const found = gitDirectory(s.args, at, tildeHome)
       return 'dir' in found ? found.dir : undefined
     }
     const dirs = isUnread ? [undefined] : cwds.map(dirOf)

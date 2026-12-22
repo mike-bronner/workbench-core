@@ -1928,6 +1928,91 @@ describe('a branch delete is judged by the repository it reaches and by the entr
   })
 })
 
+describe('a branch delete that names its repository with a tilde gets the verdict of the full path', () => {
+  const HOMED = `${HOME}/src/other`
+  const PROJECT = `${HOME}/proj`
+  const clones = (change: Clone = {}): Record<string, Clone> => ({ [CLONE]: { tip: 'c9', status: '', ...change }, [HOMED]: { common: `${CLONE}/.git` }, [PROJECT]: { top: '/repo', common: '/repo/.git' } })
+  const UNPLACED = 'the guard cannot tell which repository the delete reaches'
+
+  for (const [spelling, full] of [
+    ['git -C ~/src/other', `git -C ${HOMED}`],
+    ['cd ~/src/other && git', `cd ${HOMED} && git`],
+    ['git -C ~ -C src/other', `git -C ${HOMED}`],
+  ] as const) {
+    for (const [why, change, text] of [
+      ['commits of its own', { tip: 'c10' }, 'holds commits of its own'],
+      ['a dirty tree', { status: ' M a.ts\n' }, 'still holds a change or an untracked file'],
+    ] as const) {
+      test(`${JSON.stringify(spelling)} is refused for ${why}, as ${JSON.stringify(full)} is`, async ($, on) => {
+        const b = await outside($, on, clones(change))
+        seed(b, [review()])
+        b.files.set(OUT_TREE, '')
+        for (const line of [`${spelling} branch -D review/1`, `${full} branch -D review/1`]) {
+          const answer = await bash($, b, line)
+          expectRefused(answer)
+          expect([line, answer.deny?.includes(text)]).toEqual([line, true])
+        }
+      })
+    }
+
+    test(`${JSON.stringify(spelling)} runs for this session's clean unit at its start, as ${JSON.stringify(full)} does`, async ($, on) => {
+      const b = await outside($, on, clones())
+      seed(b, [review()])
+      b.files.set(OUT_TREE, '')
+      for (const line of [`${spelling} branch -D review/1`, `${full} branch -D review/1`]) expect([line, (await bash($, b, line)).reached]).toEqual([line, true])
+    })
+  }
+
+  for (const line of ['git -C ~/proj branch -D review/1', `git -C ${PROJECT} branch -D review/1`, 'cd ~/proj && git branch -D review/1']) {
+    test(`the project delete ${JSON.stringify(line)} runs beside a recorded branch of the same name in another clone`, async ($, on) => {
+      const b = await outside($, on, clones({ tip: 'c10' }))
+      seed(b, [review({ session: 'old-session' })])
+      expect((await bash($, b, line)).reached).toBe(true)
+    })
+  }
+
+  for (const line of ['git -C ~/proj branch -D unit/a', `git -C ${PROJECT} branch -D unit/a`]) {
+    test(`with an unreadable ledger, the project delete ${JSON.stringify(line)} still runs`, async ($, on) => {
+      const b = await outside($, on, clones())
+      b.files.set(LEDGER, '{nope')
+      expect((await bash($, b, line)).reached).toBe(true)
+    })
+  }
+
+  for (const line of ['git -C ~/src/other branch -D review/1', `git -C ${HOMED} branch -D review/1`]) {
+    test(`with an unreadable ledger, the delete in another clone ${JSON.stringify(line)} is refused`, async ($, on) => {
+      const b = await outside($, on, clones())
+      b.files.set(LEDGER, '{nope')
+      const answer = await bash($, b, line)
+      expectRefused(answer)
+      expect(answer.deny).toContain(`the provisioning ledger at ${LEDGER} cannot be read (the file is not valid JSON)`)
+    })
+  }
+
+  for (const line of [
+    'git -C "~/src/other" branch -D review/1',
+    "git -C '~/src/other' branch -D review/1",
+    "git -C '~'/src/other branch -D review/1",
+    'git -C \\~/src/other branch -D review/1',
+    'git -C ~tester/src/other branch -D review/1',
+    'git -C ~+/src/other branch -D review/1',
+    'cd "~/src/other" && git branch -D review/1',
+    'HOME=/Users/tester git -C ~/src/other branch -D review/1',
+    'export HOME=/Users/tester && git -C ~/src/other branch -D review/1',
+    'unset HOME; git -C ~/src/other branch -D review/1',
+    'cd /repo && HOME=/Users/tester cd ~/src/other && git branch -D review/1',
+  ]) {
+    test(`${JSON.stringify(line)} stays unplaced, and is refused while the recorded branch exists`, async ($, on) => {
+      const b = await outside($, on, clones())
+      seed(b, [review()])
+      b.files.set(OUT_TREE, '')
+      const answer = await bash($, b, line)
+      expectRefused(answer)
+      expect(answer.deny).toContain(UNPLACED)
+    })
+  }
+})
+
 describe('a worktree line takes no -c, core.hooksPath=/dev/null included', () => {
   for (const options of [`-c ${QUIET}`, `-c user.name=x`, `-C /repo -C /repo`, `--git-dir=/repo/.git`]) {
     test(`a worktree add and remove with ${JSON.stringify(options)} are refused by the provisioning guard, which names the accepted lines`, async ($, on) => {

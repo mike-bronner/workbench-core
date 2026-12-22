@@ -251,6 +251,7 @@ describe('AC3: an out-of-root target asks, and an unreadable one is refused', ()
       'git -c alias.x=\'!rm -rf /victim\' x',
       'git nuke',
       'git -C /nowhere reset --hard',
+      'git -C ~/Developer/scratchpad reset --hard',
     ]
     const got = await decisions($, b, lines)
     expect(got).toEqual(all(lines, 'deny'))

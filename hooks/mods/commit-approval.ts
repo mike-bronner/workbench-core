@@ -1905,6 +1905,16 @@ const unnamedOf = (question: Question, label: string, branches: ReadonlySet<stri
   return label.replace(NAME_TOKEN, name => (!PULL_REQUEST_NAME.test(name) && isBranchNamedIn(asked, name.toLowerCase(), branches) ? ' ' : name))
 }
 
+const DEFAULT_TARGET = /^(main|master|trunk|default)$/
+const DEFAULT_SOURCE = /\bmerg(e|es|ed|ing)\s+([a-z0-9_.-]+\/)?(main|master|trunk)(?![a-z0-9_./-])/
+const INTO_TARGET = /\binto\s+(?:the\s+)?([a-z0-9_./-]+)/
+
+const isSyncLabel = (label: string): boolean => {
+  const text = label.toLowerCase().replace(/[`"'“”]/g, ' ')
+  const target = INTO_TARGET.exec(text)?.[1]?.replace(/\.+$/, '')
+  return DEFAULT_SOURCE.test(text) || (target !== undefined && !DEFAULT_TARGET.test(target))
+}
+
 const isCommitQuestion = (question: Question): boolean => labelsOf(question).some(label => COMMIT_OPTION.test(label) || requestedOf(label).includes('commit'))
 
 export function approvalOf(question: Question, label: string, branches: ReadonlySet<string> = NO_BRANCHES): PickAction | undefined {
@@ -1914,7 +1924,7 @@ export function approvalOf(question: Question, label: string, branches: Readonly
   const isLanding = isLandingQuestion(question)
   const unnamed = isLanding ? unnamedOf(question, label, branches) : label
   const isPullRequest = isLanding && PULL_REQUEST_WORD.test(unnamed)
-  const merges = isLanding ? requestedOf(unnamed.replace(SPEAKER, '')).includes('merge') : actions.includes('merge') && named.has('merge')
+  const merges = isLanding ? requestedOf(unnamed.replace(SPEAKER, '')).includes('merge') && !isSyncLabel(label) : actions.includes('merge') && named.has('merge')
   if (!isPullRequest && merges) return 'merge'
   return actions.includes('push') && named.has('push') ? 'push' : undefined
 }

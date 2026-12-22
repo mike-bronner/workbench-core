@@ -4,6 +4,7 @@ import type { PromptOrigin } from 'claude-code'
 
 import {
   BUNDLE_REFUSAL,
+  EARLY_RELEASE_REFUSAL,
   AGENT_MERGE_REFUSAL,
   MERGE_ASK_REFUSAL,
   MERGE_TARGET_REFUSAL,
@@ -436,6 +437,26 @@ describe('AC2: a commit question approves nothing, and its labels never approve 
       }
     }
   })
+
+  test('a label that merges a branch into the feature branch is a sync and approves no merge, however it names the feature branch', () => {
+    const refs = 'refs/heads/main\nrefs/heads/feat/x\nrefs/remotes/origin/main\nrefs/remotes/origin/feat/x'
+    for (const asked of ['How should feat/x land? It is behind origin/main.', 'How should feat/x land on main? It is behind main.']) {
+      for (const label of [
+        'Merge origin/main into it',
+        'Merge main into it',
+        'Merge origin/main into feat/x',
+        'Merge main into the branch',
+        'I merge main into feat/x first',
+        'Merge upstream/master into this branch',
+        'Merge origin/main first',
+      ]) {
+        expect([asked, label, answeredOf(question(asked, [label, 'Leave it']), label, refs)]).toEqual([asked, label, undefined])
+        expect([asked, label, answeredOf(question(asked, [label, 'Leave it']), label)]).toEqual([asked, label, undefined])
+      }
+      for (const label of ['Merge feat/x into main locally', 'I merge feat/x into main locally', 'Merge locally', 'Merge it into main', 'Merge locally into the default branch'])
+        expect([asked, label, answeredOf(question(asked, [label, 'Leave it']), label, refs)]).toEqual([asked, label, 'merge'])
+    }
+  })
 })
 
 describe('AC3: a commit approves no push and no merge, and each gets its own', () => {
@@ -480,6 +501,37 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
     expect(await bash($, b, 'git merge batch-review-prs')).toBeUndefined()
     expect(await bash($, b, 'git merge batch-review-prs')).toMatch(DECLINED.merge)
   })
+
+  test('a sync pick on the landing question runs no merge of the feature branch, and a landing pick after it runs one', async ($, on) => {
+    const b = bench(on)
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', refs: 'refs/heads/main\nrefs/heads/feat/x\nrefs/remotes/origin/main' }
+    await session($)
+    const asked = 'How should feat/x land? It is behind origin/main.'
+    for (const label of ['Merge origin/main into it', 'Merge main into it', 'Merge origin/main into feat/x', 'Merge main into the branch']) {
+      await pick($, b, label, [question(asked, [label, 'Open a pull request'])])
+      expect([label, await bash($, b, 'git merge feat/x')]).toEqual([label, expect.stringMatching(DECLINED.merge)])
+    }
+    await pick($, b, 'Merge feat/x into main locally', [question(asked, ['Merge feat/x into main locally', 'Open a pull request'])])
+    expect(await bash($, b, 'git merge feat/x')).toBeUndefined()
+  })
+
+  for (const [name, refs, denied] of [
+    ['holds', 'refs/heads/main\nrefs/heads/batch-review-prs', true],
+    ['does not hold', 'refs/heads/main', false],
+  ] as const) {
+    test(`the bundled question check and the early release check read batch-review-prs as a branch only when the repository ${name} it`, async ($, on) => {
+      const b = bench(on)
+      b.repos['/repo'] = { head: 'c1', pushed: 'c1', refs }
+      await session($)
+      const local = 'I merge batch-review-prs into main locally'
+      b.pick = 'A'
+      const landing = question('batch-review-prs is committed. How should it land?', [local, 'Leave it'])
+      expect((await $.tool.call(ask([OTHER_QUESTION, landing]))).deny).toBe(denied ? BUNDLE_REFUSAL : undefined)
+      b.pick = 'Run it'
+      const release = question('Should batch-review-prs land before the release?', ['Run it', local])
+      expect((await $.tool.call(ask([release]))).deny).toBe(denied ? undefined : EARLY_RELEASE_REFUSAL)
+    })
+  }
 
   test('a local merge pick whose pull request word the repository holds as no branch runs no merge', async ($, on) => {
     const b = bench(on)

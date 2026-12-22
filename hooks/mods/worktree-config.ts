@@ -4,6 +4,7 @@ export const CONFIG_SPECS: readonly string[] = [
   ':(glob,icase)**/CLAUDE.local.md',
   ':(glob,icase)**/AGENTS.md',
   ':(glob,icase)**/.claude/**',
+  ':(glob,icase)**/.claude',
 ]
 
 export const MAX_CONFIG_FILES = 2000
@@ -20,7 +21,7 @@ export const SAME_CONFIG =
   'Provisioning guard (workbench-core): this session recorded this unit worktree of its own project. Its CLAUDE.md and AGENTS.md files, .claude folders, .mcp.json and the files they import match the project checkout, and none of them can run a command. So the switch loads no other hook, setting or instruction.'
 
 export const SAME_TREE =
-  'Provisioning guard (workbench-core): this session recorded this unit worktree of its own project. Its CLAUDE.md and AGENTS.md files, .claude folders, .mcp.json and the files they import match the project checkout. Some of them can run a command, and the worktree holds the same committed files as the project checkout, with nothing changed or added that git does not ignore. So the switch loads no other hook, setting or instruction, and a command it runs finds the same tracked files.'
+  'Provisioning guard (workbench-core): this session recorded this unit worktree of its own project. Its CLAUDE.md and AGENTS.md files, .claude folders, .mcp.json and the files they import match the project checkout. Some of them can run a command, so the guard also compared the commits: the worktree\'s HEAD holds the same files as the project checkout\'s HEAD, and the worktree has nothing changed or added that git does not ignore. The guard does not read uncommitted changes in the project checkout. So the switch loads no other hook, setting or instruction, and a command it runs finds the files the project checkout has committed.'
 
 export type Side = { kind: 'absent' } | { kind: 'file'; bytes: string } | { kind: 'doubt' }
 

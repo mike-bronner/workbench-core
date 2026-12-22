@@ -1969,6 +1969,8 @@ describe('a branch delete that names its repository with a tilde gets the verdic
     ['cd ~/src/other && git branch -D review/1 && echo $HOME', `cd ${HOMED} && git branch -D review/1 && echo $HOME`],
     ['cd ~/src/other && git branch -D "review/1" && echo "~ is home"', `cd ${HOMED} && git branch -D "review/1" && echo "~ is home"`],
     ['(cd ~/src/other; git branch -D review/1)', `(cd ${HOMED}; git branch -D review/1)`],
+    ["# the unit's work landed\ngit -C ~/src/other branch -D review/1", `# the unit's work landed\ngit -C ${HOMED} branch -D review/1`],
+    ["cat <<EOF >/dev/null\nthe unit's work landed\nEOF\ngit -C ~/src/other branch -D review/1", `cat <<EOF >/dev/null\nthe unit's work landed\nEOF\ngit -C ${HOMED} branch -D review/1`],
   ] as const) {
     for (const [why, change, text] of [
       ['commits of its own', { tip: 'c10' }, 'holds commits of its own'],
@@ -2053,6 +2055,9 @@ describe('a branch delete that names its repository with a tilde gets the verdic
       'git -C "/tmp/\\"a ~/b" branch -D x',
       'git -C /tmp/a\\ ~/b branch -D x',
       'echo "~/b ~" && git -C "/tmp/a ~/b" branch -D x',
+      'git -C "/tmp/a # it\'s ~/b" branch -D x',
+      "git -C /tmp/a#'b ~/c' branch -D x",
+      "cat <<EOF\nit's\n~\nEOF\ngit -C '~/src/other' branch -D x",
     ])
       expect([line, dirsOf(line)]).toEqual([line, [undefined]])
   })
@@ -2065,6 +2070,21 @@ describe('a branch delete that names its repository with a tilde gets the verdic
       'echo \\" && git -C ~/src/other branch -D x',
       "echo it\\'s && git -C ~/src/other branch -D 'x'",
       'git -C ~/src/other branch -D x && echo "~ is home"',
+    ])
+      expect([line, dirsOf(line)]).toEqual([line, [`${HOME}/src/other`]])
+  })
+
+  test('an apostrophe in a comment or a heredoc body opens no quote, so a tilde on a later line is the home folder', () => {
+    for (const line of [
+      "# the unit's work landed\ngit -C ~/src/other branch -D x",
+      "echo done # it's landed\ngit -C ~/src/other branch -D x",
+      "echo done; # it's landed\ngit -C ~/src/other branch -D x",
+      "cat <<EOF >/dev/null\nthe unit's work landed\nEOF\ngit -C ~/src/other branch -D x",
+      "cat <<'EOF' >/dev/null\nit's \"open\n~\nEOF\ngit -C ~/src/other branch -D x",
+      'cat <<"EOF" >/dev/null\nit\'s\nEOF\ngit -C ~/src/other branch -D x',
+      "cat <<-EOF >/dev/null\n\tit's\n\tEOF\ngit -C ~/src/other branch -D x",
+      "cat <<A <<B >/dev/null\nit's\nA\nit's\nB\ngit -C ~/src/other branch -D x",
+      "cat <<<\"it's\" && git -C ~/src/other branch -D x",
     ])
       expect([line, dirsOf(line)]).toEqual([line, [`${HOME}/src/other`]])
   })

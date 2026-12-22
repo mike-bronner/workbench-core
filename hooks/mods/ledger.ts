@@ -80,7 +80,7 @@ export const LEDGER_RULES =
   'A unit has landed only when its tree is clean and its branch is merged into HEAD, or squash-landed: every file the branch changed matches the tree HEAD has committed, so a squash that waits for its commit has not landed. Never delete a unit branch that has not landed. ' +
   'A review branch never lands. Delete one with git branch -D only when its tree is gone or clean and the branch still points at the commit its add started from, so it holds no commit of its own. ' +
   'The main session deletes a branch with git branch -d or -D, and a sub-agent may not delete a unit branch. For a unit of another clone, the guard checks the delete itself. It finds the repository the delete reaches by its git common folder, however the path is spelled, and judges the newest ledger entry for that branch name in that repository: the unit must be this session\'s, its tree gone or clean, and its branch still at its start. A delete in the session\'s own project is not checked. While the ledger cannot be read, a main-session delete that may reach another repository is refused. ' +
-  'The main session may switch into a unit worktree of its own project that it recorded itself, with EnterWorktree and the exact absolute path the add recorded. That switch is for a feature or a pull request the session works on itself, not for a parallel unit or a review worktree of another clone. The guards still treat the project folder as the session\'s project. The switch runs with no permission prompt when the worktree\'s CLAUDE.md and AGENTS.md files, .claude folders, .mcp.json and the files they import match the project checkout, and, when any of them can run a command, the worktree\'s whole tree matches the project checkout. Otherwise Claude Code asks Mike. Before the session removes that worktree or switches into another, it calls ExitWorktree with action "keep". ' +
+  'The main session may switch into a unit worktree of its own project that it recorded itself, with EnterWorktree and the exact absolute path the add recorded. That switch is for a feature or a pull request the session works on itself, not for a parallel unit or a review worktree of another clone. The guards still treat the project folder as the session\'s project. The switch runs with no permission prompt when the worktree\'s CLAUDE.md and AGENTS.md files, .claude folders, .mcp.json and the files they import match the project checkout, and no folder above the worktree that is not also above the project holds a CLAUDE.md, CLAUDE.local.md, AGENTS.md or .claude. When any compared file can run a command, the worktree\'s HEAD must also hold the same files as the project checkout\'s HEAD, with nothing changed or added in the worktree that git does not ignore. That check does not read uncommitted changes in the project checkout. Otherwise Claude Code asks Mike. Before the session removes that worktree or switches into another, it calls ExitWorktree with action "keep". ' +
   'A sub-agent provisions nothing: it reports the need to its orchestrator. ' +
   'For anything else, stop and ask Mike, who runs the command himself with the ! prefix. ' +
   'Read-only commands still run: git worktree list, psql -c "SELECT ...", mysqladmin status.'
@@ -250,14 +250,48 @@ export const branchDeletesOf = (parse: ShellParse): string[] => parse.statements
 
 const ENV_SETTERS: ReadonlySet<string> = new Set(['export', 'declare', 'typeset'])
 
-const SHELL_TILDE = /'[^']*(?:'|$)|"(?:\\[\s\S]|[^"\\])*(?:"|$)|\\[\s\S]|(^|[\s;&|(])~(?=[\s;&|)/]|$)/g
+const SHELL_TILDE =
+  /'[^']*(?:'|$)|"(?:\\[\s\S]|[^"\\])*(?:"|$)|\\[\s\S]|(?<![^\s;&|()])#[^\n]*|<<<|<<(?<tabbed>-?)[ \t]*(?:'(?<single>[^'\n]*)'|"(?<double>[^"\n]*)"|(?<bare>[^\s;&|<>()'"]+))|(?<lead>^|[\s;&|(])~(?=[\s;&|)/]|$)|\n/g
 const PLAIN_HOME = /^\/[A-Za-z0-9._/-]*$/
 
 const isHomeChanged = (parse: ShellParse): boolean => parse.statements.some(s => [...s.assignments, ...s.words].some(word => /^HOME(\+?=|$)/.test(word)))
 
+type Heredoc = { delimiter: string; isTabbed: boolean }
+
+const bodyEndOf = (text: string, from: number, doc: Heredoc): number => {
+  for (let at = from; at < text.length; ) {
+    const end = text.indexOf('\n', at)
+    const row = text.slice(at, end < 0 ? text.length : end)
+    if ((doc.isTabbed ? row.replace(/^\t+/, '') : row) === doc.delimiter || end < 0) return end < 0 ? text.length : end + 1
+    at = end + 1
+  }
+  return text.length
+}
+
+const homedTextOf = (line: string, home: string): string => {
+  const scan = new RegExp(SHELL_TILDE)
+  const pending: Heredoc[] = []
+  let out = ''
+  let from = 0
+  for (let match = scan.exec(line); match !== null; match = scan.exec(line)) {
+    const { tabbed, single, double, bare, lead } = match.groups ?? {}
+    const delimiter = single ?? double ?? bare?.replaceAll('\\', '')
+    if (delimiter !== undefined) pending.push({ delimiter, isTabbed: tabbed === '-' })
+    const isLineEnd = match[0] === '\n' || lead === '\n'
+    if (isLineEnd && pending.length > 0) {
+      scan.lastIndex = pending.splice(0).reduce((at, doc) => bodyEndOf(line, at, doc), match.index + 1)
+      continue
+    }
+    if (lead === undefined) continue
+    out += `${line.slice(from, match.index)}${lead}${home}`
+    from = scan.lastIndex
+  }
+  return out + line.slice(from)
+}
+
 const homedOf = (line: string, parse: ShellParse, home: string | undefined): { line: string; parse: ShellParse } => {
   if (home === undefined || !PLAIN_HOME.test(home) || isHomeChanged(parse)) return { line, parse }
-  const homed = line.replace(SHELL_TILDE, (match, lead: string | undefined) => (lead === undefined ? match : `${lead}${home}`))
+  const homed = homedTextOf(line, home)
   return homed === line ? { line, parse } : { line: homed, parse: parseShell(homed) }
 }
 

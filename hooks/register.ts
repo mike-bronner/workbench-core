@@ -276,7 +276,21 @@ import {
   unwrittenRefusal,
 } from './mods/ledger'
 import type { Side } from './mods/worktree-config'
-import { CONFIG_SPECS, MAX_CONFIG_FILES, MAX_IMPORT_HOPS, NESTED_SPECS, RELOCATION, SAME_CONFIG, importsOf, isMemoryFile, listedOf, matchOf } from './mods/worktree-config'
+import {
+  CONFIG_SPECS,
+  LIST_TIMEOUT_MS,
+  MAX_CONFIG_FILES,
+  MAX_IMPORT_HOPS,
+  SAME_CONFIG,
+  SAME_TREE,
+  foreignAncestorsOf,
+  importsOf,
+  isAncestorConfig,
+  listedOf,
+  matchOf,
+  runsCommandOf,
+  switchPathOf,
+} from './mods/worktree-config'
 import { databaseRefusal, fileKey } from './mods/destructive-database'
 import type { Fact, FactGetter, ScopeVerdict } from './mods/destructive-scope'
 import { NO_ONE_TO_ASK, dirKey } from './mods/destructive-scope'
@@ -2032,51 +2046,72 @@ async function configSideOf($: EngineInterface, root: string, path: string, dirs
 }
 
 async function configListOf($: EngineInterface, dir: string, args: readonly string[]): Promise<Map<string, boolean> | undefined> {
-  const out = await $.process.run(['git', '-C', dir, '-c', HOOKS_OFF, 'ls-files', '-z', '-t', ...args], { timeoutMs: 5_000 }).catch(() => undefined)
+  const out = await $.process.run(['git', '-C', dir, '-c', HOOKS_OFF, 'ls-files', '-z', '-t', ...args], { timeoutMs: LIST_TIMEOUT_MS }).catch(() => undefined)
   return out === undefined || out.exitCode !== 0 || out.isStdoutTruncated ? undefined : listedOf(out.stdout)
 }
 
-async function isSameConfig($: EngineInterface, tree: string, project: string): Promise<boolean> {
-  const lists = [
-    await configListOf($, tree, ['--cached', '--others', '--', ...CONFIG_SPECS]),
-    await configListOf($, tree, ['--cached', '--others', '--exclude-standard', '--', ...NESTED_SPECS]),
-    await configListOf($, project, ['--cached', '--others', '--', ...CONFIG_SPECS]),
-    await configListOf($, project, ['--cached', '--others', '--exclude-standard', '--', ...NESTED_SPECS]),
-  ]
-  const [treeRoot, treeNested, projectRoot, projectNested] = lists
-  if (treeRoot === undefined || treeNested === undefined || projectRoot === undefined || projectNested === undefined) return false
-  const tracked = new Map([...projectNested, ...projectRoot])
-  const seen = new Set([...treeRoot.keys(), ...treeNested.keys(), ...tracked.keys()])
+async function isSameTree($: EngineInterface, tree: string, project: string): Promise<boolean> {
+  const head = ['rev-parse', '--verify', 'HEAD^{tree}']
+  const mine = await quietGitOf($, tree, head)
+  const theirs = await quietGitOf($, project, head)
+  const status = await quietGitOf($, tree, ['status', '--porcelain', '-z', '--untracked-files=normal', '--ignore-submodules=none'])
+  return mine?.exitCode === 0 && theirs?.exitCode === 0 && status?.exitCode === 0 && mine.stdout.trim() !== '' && mine.stdout === theirs.stdout && status.stdout === ''
+}
+
+async function hasAncestorConfig($: EngineInterface, tree: string, project: string): Promise<boolean> {
+  const dirs = foreignAncestorsOf(tree, project)
+  if (dirs === undefined) return true
+  for (const dir of dirs) {
+    const names = await $.fs.list(dir).then(
+      entries => entries.map(entry => entry.name),
+      () => undefined,
+    )
+    if (names === undefined || names.some(isAncestorConfig)) return true
+  }
+  return false
+}
+
+async function sameConfigOf($: EngineInterface, tree: string, project: string): Promise<string | undefined> {
+  const listed = await configListOf($, tree, ['--cached', '--others', '--', ...CONFIG_SPECS])
+  const tracked = await configListOf($, project, ['--cached', '--', ...CONFIG_SPECS])
+  if (listed === undefined || tracked === undefined) return undefined
+  const seen = new Set([...listed.keys(), ...tracked.keys()])
   const dirs = new Map<string, Promise<boolean>>()
+  let runs = false
   let next = [...seen]
   for (let hop = 0; next.length > 0; hop++) {
-    if (hop > MAX_IMPORT_HOPS || seen.size > MAX_CONFIG_FILES) return false
+    if (hop > MAX_IMPORT_HOPS || seen.size > MAX_CONFIG_FILES) return undefined
     const imported = new Set<string>()
     for (const path of next) {
       const side = await configSideOf($, tree, path, dirs)
-      if (matchOf(side, await configSideOf($, project, path, dirs), tracked.get(path) === true) !== 'same') return false
-      if (side.kind !== 'file' || (hop === 0 && !isMemoryFile(path))) continue
-      const found = importsOf(path, await $.fs.read(`${tree}/${path}`))
-      if (found === undefined) return false
+      if (matchOf(side, await configSideOf($, project, path, dirs), tracked.get(path) === true) !== 'same') return undefined
+      if (side.kind !== 'file') continue
+      const text = await $.fs.read(`${tree}/${path}`)
+      runs ||= runsCommandOf(path, text)
+      const found = importsOf(path, text)
+      if (found === undefined) return undefined
       for (const name of found) if (!seen.has(name)) imported.add(name)
     }
     next = [...imported]
     if (next.length === 0) break
     for (const name of next) seen.add(name)
-    const listed = await configListOf($, project, ['--cached', '--', ...next.map(name => `:(literal)${name}`)])
-    if (listed === undefined) return false
-    for (const [name, isTracked] of listed) tracked.set(name, isTracked)
+    const more = await configListOf($, project, ['--cached', '--', ...next.map(name => `:(literal)${name}`)])
+    if (more === undefined) return undefined
+    for (const [name, isTracked] of more) tracked.set(name, isTracked)
   }
-  return true
+  if (await hasAncestorConfig($, tree, project)) return undefined
+  if (!runs) return SAME_CONFIG
+  return (await isSameTree($, tree, project)) ? SAME_TREE : undefined
 }
 
-const isRelocationAsk = (r: { decision: string; reason?: string; rule?: string; hook?: string; setting?: string; plugin?: string }): boolean =>
-  isEngineAsk(r) && r.setting === undefined && r.plugin === undefined && RELOCATION.test(r.reason ?? '')
+const isSwitchAsk = (r: { decision: string; reason?: string; rule?: string; hook?: string; setting?: string; plugin?: string }): boolean =>
+  isEngineAsk(r) && r.setting === undefined && r.plugin === undefined && switchPathOf(r.reason ?? '') !== undefined
 
-async function isQuietSwitch($: EngineInterface, input: unknown): Promise<boolean> {
+async function quietSwitchOf($: EngineInterface, input: unknown, asked: string | undefined): Promise<string | undefined> {
   const args = typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {}
   const plan = await enterPlan($, { ...args, tool: 'EnterWorktree', agentId: undefined })
-  return !('deny' in plan) && plan.entry.worktree !== null && (await isSameConfig($, plan.entry.worktree, plan.entry.project))
+  if ('deny' in plan || plan.entry.worktree === null || plan.entry.worktree !== asked) return undefined
+  return sameConfigOf($, plan.entry.worktree, plan.entry.project)
 }
 
 // The database guard reads a fact only for a SQL file a client is fed, so an
@@ -3071,8 +3106,9 @@ export const register: Register = on => {
   on('tool.check', async ($, e, next) => {
     if (e.tool === 'EnterWorktree') {
       const beneath = await next(e)
-      if (e.agentId !== undefined || !isRelocationAsk(beneath)) return beneath
-      return (await isQuietSwitch($, e.input).catch(() => false)) ? { decision: 'allow', reason: SAME_CONFIG } : beneath
+      if (e.agentId !== undefined || !isSwitchAsk(beneath)) return beneath
+      const reason = await quietSwitchOf($, e.input, switchPathOf(beneath.reason ?? '')).catch(() => undefined)
+      return reason === undefined ? beneath : { decision: 'allow', reason }
     }
     if (e.tool === 'Write' || e.tool === 'Edit') {
       const beneath = await next(e)

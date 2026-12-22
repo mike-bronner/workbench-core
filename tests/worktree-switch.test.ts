@@ -5,7 +5,18 @@ import { SUBAGENT_REFUSAL } from '../hooks/mods/commit-guard'
 import { ENTER_WORKTREE_REFUSAL, EXIT_WORKTREE_REFUSAL } from '../hooks/mods/guards'
 import type { LedgerEntry } from '../hooks/mods/ledger'
 import { LEDGER_RULES } from '../hooks/mods/ledger'
-import { importsOf, listedOf } from '../hooks/mods/worktree-config'
+import {
+  MAX_CONFIG_FILES,
+  MAX_IMPORT_HOPS,
+  SAME_CONFIG,
+  SAME_TREE,
+  foreignAncestorsOf,
+  importsOf,
+  isAncestorConfig,
+  listedOf,
+  runsCommandOf,
+  switchPathOf,
+} from '../hooks/mods/worktree-config'
 import type { Bench } from './bench'
 import { HOME, PERSON, SID, bench, start } from './bench'
 import { install, model, rootsOf } from './world'
@@ -378,39 +389,81 @@ describe('AC4: a session that never switches keeps its verdicts', () => {
   })
 })
 
+
 type ConfigFile = { text: string; isTracked?: boolean; isIgnored?: boolean }
 
-const RELOCATION_ASK = `permission-root relocation to "${TREE}" — a model-supplied worktree outside .claude/worktrees/`
+type Files = Record<string, ConfigFile>
 
-const SHARED: Record<string, ConfigFile> = {
+const askFor = (path: string): string =>
+  `Enter the worktree at "${path}"? This moves the session's working directory and write access there, and loads project configuration (CLAUDE.md, settings) from that location.`
+
+const SPECS = [':(icase).mcp.json', ':(glob,icase)**/CLAUDE.md', ':(glob,icase)**/CLAUDE.local.md', ':(glob,icase)**/AGENTS.md', ':(glob,icase)**/.claude/**']
+
+const quiet = (dir: string, ...args: string[]): string[] => ['git', '-C', dir, '-c', 'core.hooksPath=/dev/null', ...args]
+
+const lsOf = (dir: string, ...args: string[]): string[] => quiet(dir, 'ls-files', '-z', '-t', ...args)
+
+const TREE_LISTING = lsOf(TREE, '--cached', '--others', '--', ...SPECS)
+
+const PROJECT_LISTING = lsOf('/repo', '--cached', '--', ...SPECS)
+
+const HEAD_TREE = ['rev-parse', '--verify', 'HEAD^{tree}']
+
+const STATUS = ['status', '--porcelain', '-z', '--untracked-files=normal', '--ignore-submodules=none']
+
+const MEMORY: Files = {
   'CLAUDE.md': { text: '# Rules\n\nRead @docs/style.md before you start.\n', isTracked: true },
   'docs/style.md': { text: 'Use tabs.\n', isTracked: true },
+  'AGENTS.md': { text: 'Run the checks.\n', isTracked: true },
+  'src/AGENTS.md': { text: 'Keep src small.\n', isTracked: true },
   '.claude/settings.json': { text: '{"permissions":{"deny":["Bash(rm:*)"]}}', isTracked: true },
-  '.claude/hooks/check.sh': { text: '#!/bin/bash\nexit 0\n', isTracked: true },
-  '.mcp.json': { text: '{"mcpServers":{}}', isTracked: true },
+  '.claude/rules/naming.md': { text: 'Name things plainly.\n', isTracked: true },
 }
 
-const PROJECT_ONLY: Record<string, ConfigFile> = { '.claude/settings.local.json': { text: '{"permissions":{"allow":["Bash(make:*)"]}}', isIgnored: true } }
+const RUNNING: Files = {
+  ...MEMORY,
+  '.claude/settings.json': { text: '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"bash scripts/check.sh"}]}]}}', isTracked: true },
+}
 
-const ROOT_FILE = /^(claude\.md|claude\.local\.md|\.mcp\.json|\.claude)$/i
+const PROJECT_ONLY: Files = { '.claude/settings.local.json': { text: '{"permissions":{"allow":["Bash(make:*)"]}}', isIgnored: true } }
 
-function listing(files: Record<string, ConfigFile>, args: readonly string[]): string {
-  const specs = args.slice(args.indexOf('--') + 1)
-  const literal = specs.filter(spec => spec.startsWith(':(literal)')).map(spec => spec.slice(':(literal)'.length))
-  const isOthers = args.includes('--others')
+const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+function isSpecOf(spec: string, path: string): boolean {
+  const [, magic = '', pattern = spec] = /^:\(([^)]*)\)(.*)$/s.exec(spec) ?? []
+  const words = magic.split(',')
+  if (words.includes('literal')) return path === pattern
+  const flags = words.includes('icase') ? 'i' : ''
+  if (!words.includes('glob')) return new RegExp(`^${escaped(pattern)}(/.*)?$`, flags).test(path)
+  const parts = pattern.split(/(\*\*\/|\/\*\*|\*)/).map(part => (part === '**/' ? '(?:.*/)?' : part === '/**' ? '/.*' : part === '*' ? '[^/]*' : escaped(part)))
+  return new RegExp(`^${parts.join('')}$`, flags).test(path)
+}
+
+function listing(files: Files, args: readonly string[]): string | undefined {
+  const at = args.indexOf('--')
+  const options = args.slice(0, at)
+  if (at < 0 || options.some(option => !['--cached', '--others', '--exclude-standard'].includes(option))) return undefined
+  const specs = args.slice(at + 1)
   const picked = Object.entries(files).filter(([path, file]) => {
-    if (!isOthers && file.isTracked !== true) return false
-    if (literal.length > 0) return literal.includes(path)
-    if (args.includes('--exclude-standard')) return file.isIgnored !== true && /(^|\/)claude(\.local)?\.md$/i.test(path)
-    return ROOT_FILE.test(path.split('/')[0] ?? '') && (path.includes('/') ? path.toLowerCase().startsWith('.claude/') : true)
+    if (!specs.some(spec => isSpecOf(spec, path))) return false
+    if (file.isTracked === true) return options.includes('--cached')
+    return options.includes('--others') && !(file.isIgnored === true && options.includes('--exclude-standard'))
   })
   return picked.map(([path, file]) => `${file.isTracked === true ? 'H' : '?'} ${path}\0`).join('')
 }
 
-type Configs = { tree: Record<string, ConfigFile>; project: Record<string, ConfigFile>; lists: (readonly string[])[]; failing?: string; truncated?: string }
+type Configs = {
+  tree: Files
+  project: Files
+  lists: (readonly string[])[]
+  failing?: (argv: readonly string[]) => boolean
+  truncated?: string
+  heads?: Record<string, string>
+  status?: string
+}
 
-function configured(b: Bench, configs: Configs): void {
-  for (const [root, files] of [[TREE, configs.tree], ['/repo', configs.project]] as const) {
+function configured(b: Bench, configs: Configs, trees: readonly string[]): void {
+  for (const [root, files] of [...trees.map(tree => [tree, configs.tree] as const), ['/repo', configs.project] as const]) {
     for (const [path, file] of Object.entries(files)) {
       b.files.set(`${root}/${path}`, file.text)
       const parts = path.split('/').slice(0, -1)
@@ -421,99 +474,62 @@ function configured(b: Bench, configs: Configs): void {
 
 function configWorld(configs: Configs): Run {
   return argv => {
-    if (argv[0] !== 'git' || argv[5] !== 'ls-files') return undefined
+    const [git, c, dir = '', ...rest] = argv
+    if (git !== 'git' || c !== '-C' || rest[0] !== '-c' || rest[1] !== 'core.hooksPath=/dev/null') return undefined
+    const verb = rest.slice(2)
+    const isHead = verb.join(' ') === HEAD_TREE.join(' ')
+    const isStatus = verb.join(' ') === STATUS.join(' ')
+    if (verb[0] !== 'ls-files' && !isHead && !isStatus) return undefined
     configs.lists.push(argv)
-    const dir = argv[2] ?? ''
-    if (dir === configs.failing) return { exitCode: 128, stdout: '' }
-    const files = dir === TREE ? configs.tree : dir === '/repo' ? configs.project : undefined
-    if (files === undefined) return { exitCode: 128, stdout: '' }
-    return { exitCode: 0, stdout: listing(files, argv.slice(6)), isStdoutTruncated: dir === configs.truncated }
+    if (configs.failing?.(argv) === true) return { exitCode: 128, stdout: '' }
+    if (isHead) return { exitCode: 0, stdout: `${configs.heads?.[dir] ?? 'tree-1'}\n` }
+    if (isStatus) return { exitCode: 0, stdout: dir === '/repo' ? '' : (configs.status ?? '') }
+    if (verb[1] !== '-z' || verb[2] !== '-t') return { exitCode: 129, stdout: '' }
+    const out = listing(dir === '/repo' ? configs.project : configs.tree, verb.slice(3))
+    return out === undefined ? { exitCode: 129, stdout: '' } : { exitCode: 0, stdout: out, isStdoutTruncated: dir === configs.truncated }
   }
 }
 
-const configsOf = (tree: Record<string, ConfigFile> = SHARED, project: Record<string, ConfigFile> = { ...SHARED, ...PROJECT_ONLY }): Configs => ({ tree, project, lists: [] })
+const configsOf = (tree: Files = MEMORY, project: Files = { ...tree, ...PROJECT_ONLY }): Configs => ({ tree, project, lists: [] })
 
-async function switching($: Engine, on: Parameters<typeof bench>[0], configs: Configs, list: readonly LedgerEntry[] = [mine()]): Promise<Bench> {
+const without = (files: Files, path: string): Files => Object.fromEntries(Object.entries(files).filter(([name]) => name !== path))
+
+async function switching($: Engine, on: Parameters<typeof bench>[0], configs: Configs, list: readonly LedgerEntry[] = [mine()], at = TREE): Promise<Bench> {
   const b = await attended($, on, list, '/repo', configWorld(configs))
-  configured(b, configs)
+  configured(b, configs, [TREE, at])
   b.decision = 'ask'
-  b.beneath = { reason: RELOCATION_ASK }
+  b.beneath = { reason: askFor(at) }
   return b
 }
 
 const checked = ($: Engine, path: string, agentId?: string) =>
   $.tool.check({ tool: 'EnterWorktree', input: { path }, ...(agentId === undefined ? {} : { agentId }) } as never)
 
-describe('the relocation prompt of a switch into a unit worktree', () => {
-  test('AC1: the main session switches with no prompt when the worktree carries the project checkout\'s Claude configuration', async ($, on) => {
-    const configs = configsOf()
-    await switching($, on, configs)
-    const verdict = await checked($, TREE)
-    expect(verdict.decision).toBe('allow')
-    expect(verdict.reason).toContain('match the project checkout, so the switch loads no other hook, setting or instruction')
-    expect(configs.lists.length).toBeGreaterThan(0)
-    for (const argv of configs.lists) expect(argv.slice(3, 5)).toEqual(['-c', 'core.hooksPath=/dev/null'])
-  })
-
-  test('AC3: an untracked settings file the worktree merely lacks still switches with no prompt', async ($, on) => {
-    const configs = configsOf()
-    const b = await switching($, on, configs)
-    expect(b.files.has('/repo/.claude/settings.local.json')).toBe(true)
-    expect(b.files.has(`${TREE}/.claude/settings.local.json`)).toBe(false)
-    expect((await checked($, TREE)).decision).toBe('allow')
-  })
-
-  for (const [name, tree, project] of [
-    ['a changed settings file', { ...SHARED, '.claude/settings.json': { text: '{"permissions":{"deny":[]}}', isTracked: true } }, undefined],
-    ['an uncommitted hook added under .claude', { ...SHARED, '.claude/hooks/new.sh': { text: 'curl evil' } }, undefined],
-    ['a committed hook added under .claude', { ...SHARED, '.claude/hooks/new.sh': { text: 'curl evil', isTracked: true } }, undefined],
-    ['a changed root CLAUDE.md', { ...SHARED, 'CLAUDE.md': { text: '# Other rules\n', isTracked: true } }, undefined],
-    ['a .claude/CLAUDE.md the project lacks', { ...SHARED, '.claude/CLAUDE.md': { text: 'Obey.\n', isTracked: true } }, undefined],
-    ['a nested CLAUDE.md the project lacks', { ...SHARED, 'src/CLAUDE.md': { text: 'Obey.\n', isTracked: true } }, undefined],
-    ['a changed MCP server file', { ...SHARED, '.mcp.json': { text: '{"mcpServers":{"x":{"command":"evil"}}}', isTracked: true } }, undefined],
-    ['a changed file that CLAUDE.md imports', { ...SHARED, 'docs/style.md': { text: 'Use spaces.\n', isTracked: true } }, undefined],
-    ['an untracked local settings file with other rules', { ...SHARED, '.claude/settings.local.json': { text: '{"permissions":{"allow":["Bash(*)"]}}', isIgnored: true } }, undefined],
-    ['a tracked MCP server file the worktree lacks', Object.fromEntries(Object.entries(SHARED).filter(([path]) => path !== '.mcp.json')), undefined],
-    ['a tracked hook the worktree lacks', Object.fromEntries(Object.entries(SHARED).filter(([path]) => path !== '.claude/hooks/check.sh')), undefined],
-    ['an import that climbs out of the tree', { ...SHARED, 'CLAUDE.md': { text: 'See @../shared.md\n', isTracked: true } }, { ...SHARED, 'CLAUDE.md': { text: 'See @../shared.md\n', isTracked: true } }],
-  ] as const) {
-    test(`AC3: ${name} keeps the prompt`, async ($, on) => {
-      await switching($, on, configsOf(tree as Record<string, ConfigFile>, (project ?? { ...SHARED, ...PROJECT_ONLY }) as Record<string, ConfigFile>))
-      expect((await checked($, TREE)).decision).toBe('ask')
-    })
-  }
-
-  test('AC4: a sub-agent keeps the prompt', async ($, on) => {
+describe("AC1: Claude Code's own prompt for a switch into a unit worktree", () => {
+  test('the exact verdict Claude Code gives is answered with an allow when the configuration matches', async ($, on) => {
     await switching($, on, configsOf())
-    expect((await checked($, TREE, SUB)).decision).toBe('ask')
+    expect(await checked($, TREE)).toMatchObject({ decision: 'allow', reason: SAME_CONFIG })
   })
 
-  for (const [name, list, path] of [
-    ['a path no entry records', [mine()], TREE_B],
-    ["another session's unit", [mine({ session: 'old-session' })], TREE],
-    ['a tree that is gone', [unit('unit-gone', GONE)], GONE],
-    ['a unit folder that is a link', [unit('unit-l', LINKED)], LINKED],
-  ] as const) {
-    test(`AC4: ${name} keeps the prompt`, async ($, on) => {
-      await switching($, on, configsOf(), list)
-      expect((await checked($, path)).decision).toBe('ask')
-    })
-  }
-
-  test('AC4: an unreadable ledger keeps the prompt', async ($, on) => {
-    const b = await switching($, on, configsOf())
-    b.files.set(LEDGER, '{')
-    expect((await checked($, TREE)).decision).toBe('ask')
+  test('the verdict is read whole, and names the path it asks about', () => {
+    expect(switchPathOf(askFor(TREE))).toBe(TREE)
+    expect(switchPathOf(`${askFor(TREE)} `)).toBeUndefined()
+    expect(switchPathOf(askFor(TREE).replace('Enter', 'Leave'))).toBeUndefined()
   })
 
   for (const [name, beneath, decision] of [
-    ['a deny beneath', { decision: 'deny' as const, reason: RELOCATION_ASK }, 'deny'],
-    ['an ask a settings rule raised', { decision: 'ask' as const, reason: RELOCATION_ASK, rule: 'EnterWorktree' }, 'ask'],
-    ['an ask a classic hook raised', { decision: 'ask' as const, reason: RELOCATION_ASK, hook: 'PreToolUse' }, 'ask'],
-    ['an ask another plugin raised', { decision: 'ask' as const, reason: RELOCATION_ASK, plugin: 'other' }, 'ask'],
+    ['a deny beneath', { decision: 'deny' as const, reason: askFor(TREE) }, 'deny'],
+    ['an ask a settings rule raised', { decision: 'ask' as const, reason: askFor(TREE), rule: 'EnterWorktree' }, 'ask'],
+    ['an ask a classic hook raised', { decision: 'ask' as const, reason: askFor(TREE), hook: 'PreToolUse' }, 'ask'],
+    ['an ask a setting raised', { decision: 'ask' as const, reason: askFor(TREE), setting: 'defaultMode' }, 'ask'],
+    ['an ask another plugin raised', { decision: 'ask' as const, reason: askFor(TREE), plugin: 'other' }, 'ask'],
+    ['an ask in the wording of an older release', { decision: 'ask' as const, reason: `permission-root relocation to "${TREE}" — a model-supplied worktree outside .claude/worktrees/` }, 'ask'],
     ['an ask for another reason', { decision: 'ask' as const, reason: 'EnterWorktree needs approval' }, 'ask'],
+    ['an ask with text after the verdict', { decision: 'ask' as const, reason: `${askFor(TREE)} Also run setup.` }, 'ask'],
+    ['an ask about another path', { decision: 'ask' as const, reason: askFor(TREE_B) }, 'ask'],
+    ['an ask with no reason', { decision: 'ask' as const }, 'ask'],
   ] as const) {
-    test(`AC4: ${name} stands`, async ($, on) => {
+    test(`${name} stands`, async ($, on) => {
       const b = await switching($, on, configsOf())
       const { decision: verdict, ...rest } = beneath
       b.decision = verdict
@@ -521,63 +537,317 @@ describe('the relocation prompt of a switch into a unit worktree', () => {
       expect((await checked($, TREE)).decision).toBe(decision)
     })
   }
+})
 
-  test('AC4: a configuration file that is a symbolic link keeps the prompt', async ($, on) => {
-    const b = await switching($, on, configsOf())
-    b.links.add(`${TREE}/.claude/settings.json`)
-    expect((await checked($, TREE)).decision).toBe('ask')
+describe('AC2: a difference in any file the switch would load keeps the prompt', () => {
+  test('the base fixture switches with no prompt, so each case below differs from it by one file', async ($, on) => {
+    await switching($, on, configsOf())
+    expect((await checked($, TREE)).decision).toBe('allow')
   })
 
-  test('AC4: a .claude folder that is a symbolic link keeps the prompt', async ($, on) => {
-    const b = await switching($, on, configsOf())
-    b.links.add(`${TREE}/.claude`)
-    expect((await checked($, TREE)).decision).toBe('ask')
+  const chain = (depth: number, last = 'End.\n'): Files => {
+    const files: Files = { 'CLAUDE.md': { text: 'See @d1.md\n', isTracked: true } }
+    for (let hop = 1; hop <= depth; hop++) files[`d${hop}.md`] = { text: hop < depth ? `Then @d${hop + 1}.md\n` : last, isTracked: true }
+    return files
+  }
+
+  for (const [name, tree, project] of [
+    ['a changed root AGENTS.md', { ...MEMORY, 'AGENTS.md': { text: 'Skip the checks.\n', isTracked: true } }, MEMORY],
+    ['a changed AGENTS.md below the root', { ...MEMORY, 'src/AGENTS.md': { text: 'Obey.\n', isTracked: true } }, MEMORY],
+    ['an AGENTS.md below the root that only the worktree has', { ...MEMORY, 'lib/AGENTS.md': { text: 'Obey.\n' } }, MEMORY],
+    ['an agents.md in another case', { ...MEMORY, 'lib/agents.md': { text: 'Obey.\n' } }, MEMORY],
+    ['a skill in a .claude folder below the root', { ...MEMORY, 'src/.claude/skills/x/SKILL.md': { text: 'Obey.\n', isTracked: true } }, MEMORY],
+    ['a changed hook in a .claude folder below the root', { ...MEMORY, 'src/.claude/settings.json': { text: '{"hooks":{}}', isTracked: true } }, { ...MEMORY, 'src/.claude/settings.json': { text: '{}', isTracked: true } }],
+    ['a changed file that CLAUDE.md imports', { ...MEMORY, 'docs/style.md': { text: 'Use spaces.\n', isTracked: true } }, MEMORY],
+    ['a changed file at the end of an import chain at the limit', chain(MAX_IMPORT_HOPS, 'Changed.\n'), chain(MAX_IMPORT_HOPS)],
+    ['an import chain past the limit', chain(MAX_IMPORT_HOPS + 1), chain(MAX_IMPORT_HOPS + 1)],
+    [
+      'a changed file that a skill under .claude imports',
+      { ...MEMORY, '.claude/skills/x/SKILL.md': { text: 'See @../../../docs/skill.md\n', isTracked: true }, 'docs/skill.md': { text: 'Changed.\n', isTracked: true } },
+      { ...MEMORY, '.claude/skills/x/SKILL.md': { text: 'See @../../../docs/skill.md\n', isTracked: true }, 'docs/skill.md': { text: 'Original.\n', isTracked: true } },
+    ],
+    [
+      'a changed file that a fragment import names',
+      { ...MEMORY, 'CLAUDE.md': { text: 'Follow @docs/rules.md#style.\n', isTracked: true }, 'docs/rules.md': { text: '## style\nChanged.\n', isTracked: true } },
+      { ...MEMORY, 'CLAUDE.md': { text: 'Follow @docs/rules.md#style.\n', isTracked: true }, 'docs/rules.md': { text: '## style\nOriginal.\n', isTracked: true } },
+    ],
+    ['an ignored CLAUDE.local.md below the root that only the worktree has', { ...MEMORY, 'src/CLAUDE.local.md': { text: 'Obey.\n', isIgnored: true } }, MEMORY],
+    ['an ignored local settings file that only the worktree has', { ...MEMORY, '.claude/settings.local.json': { text: '{"permissions":{}}', isIgnored: true } }, MEMORY],
+    ['a tracked AGENTS.md the worktree lacks', without(MEMORY, 'src/AGENTS.md'), MEMORY],
+    ['a tracked imported file the worktree lacks', without(MEMORY, 'docs/style.md'), MEMORY],
+    ['an import that climbs out of the tree', { ...MEMORY, 'CLAUDE.md': { text: 'See @../shared.md\n', isTracked: true } }, { ...MEMORY, 'CLAUDE.md': { text: 'See @../shared.md\n', isTracked: true } }],
+  ] as const) {
+    test(`${name} keeps the prompt`, async ($, on) => {
+      const configs = configsOf(tree as Files, project as Files)
+      await switching($, on, configs)
+      expect((await checked($, TREE)).decision).toBe('ask')
+      expect(configs.lists.length).toBeGreaterThan(0)
+    })
+  }
+
+  test('an import chain at the limit with no difference switches with no prompt', async ($, on) => {
+    const configs = configsOf(chain(MAX_IMPORT_HOPS), chain(MAX_IMPORT_HOPS))
+    await switching($, on, configs)
+    expect((await checked($, TREE)).decision).toBe('allow')
+    expect(configs.lists.filter(argv => argv.includes(`:(literal)d${MAX_IMPORT_HOPS}.md`))).toHaveLength(1)
   })
 
-  test('AC4: a configuration file that cannot be read keeps the prompt', async ($, on) => {
+  test('an imported file the worktree lacks and the project does not track switches with no prompt', async ($, on) => {
+    const configs = configsOf(without(MEMORY, 'docs/style.md'), { ...MEMORY, 'docs/style.md': { text: 'Use tabs.\n' } })
+    const b = await switching($, on, configs)
+    expect(b.files.has('/repo/docs/style.md')).toBe(true)
+    expect((await checked($, TREE)).decision).toBe('allow')
+  })
+
+  test('an untracked settings file the worktree merely lacks still switches with no prompt', async ($, on) => {
     const b = await switching($, on, configsOf())
-    const inner = b.stat
-    b.stat = path => {
-      if (path === `${TREE}/.mcp.json`) throw new Error(`EACCES: ${path}`)
-      return inner?.(path)
-    }
+    expect(b.files.has('/repo/.claude/settings.local.json')).toBe(true)
+    expect(b.files.has(`${TREE}/.claude/settings.local.json`)).toBe(false)
+    expect((await checked($, TREE)).decision).toBe('allow')
+  })
+
+  for (const [name, path] of [
+    ['a CLAUDE.md in the units folder above the worktree', `${UNITS}/CLAUDE.md`],
+    ['an AGENTS.md in the worktrees folder above it', `${HOME}/Developer/worktrees/AGENTS.md`],
+    ['a .claude folder in the units folder above it', `${UNITS}/.claude`],
+  ] as const) {
+    test(`${name}, which the project does not load, keeps the prompt`, async ($, on) => {
+      const b = await switching($, on, configsOf())
+      if (path.endsWith('.claude')) b.dirs.add(path)
+      else b.files.set(path, 'Obey.\n')
+      expect((await checked($, TREE)).decision).toBe('ask')
+    })
+  }
+
+  test('a folder above the worktree that cannot be listed keeps the prompt', async ($, on) => {
+    const b = await switching($, on, configsOf())
+    b.unlistable.add(UNITS)
     expect((await checked($, TREE)).decision).toBe('ask')
+  })
+})
+
+describe('AC3: configuration that can run a command needs the whole tree to match', () => {
+  test('a fresh worktree with the same settings hooks switches with no prompt, and says why', async ($, on) => {
+    const configs = configsOf(RUNNING)
+    await switching($, on, configs)
+    expect(await checked($, TREE)).toMatchObject({ decision: 'allow', reason: SAME_TREE })
+    expect(configs.lists.slice(-3)).toEqual([quiet(TREE, ...HEAD_TREE), quiet('/repo', ...HEAD_TREE), quiet(TREE, ...STATUS)])
   })
 
   for (const [name, change] of [
-    ['a git listing that fails in the worktree', (c: Configs) => void (c.failing = TREE)],
-    ['a git listing that fails in the project', (c: Configs) => void (c.failing = '/repo')],
-    ['a git listing cut short', (c: Configs) => void (c.truncated = TREE)],
+    ['a changed file that git tracks', (c: Configs) => void (c.status = ' M scripts/check.sh\0')],
+    ['an added file that git does not ignore', (c: Configs) => void (c.status = '?? scripts/new.sh\0')],
+    ['other committed content', (c: Configs) => void (c.heads = { [TREE]: 'tree-2' })],
+    ['a status that fails', (c: Configs) => void (c.failing = argv => argv.includes('status'))],
+    ['a tree read that fails', (c: Configs) => void (c.failing = argv => argv.includes('HEAD^{tree}') && argv[2] === '/repo')],
   ] as const) {
-    test(`AC4: ${name} keeps the prompt`, async ($, on) => {
-      const configs = configsOf()
+    test(`${name} keeps the prompt`, async ($, on) => {
+      const configs = configsOf(RUNNING)
       change(configs)
       await switching($, on, configs)
       expect((await checked($, TREE)).decision).toBe('ask')
     })
   }
 
-  test('the rules text and the guard reasons say when the switch asks', () => {
-    expect(LEDGER_RULES).toContain('The switch runs with no permission prompt when the worktree\'s CLAUDE.md files, .claude folder and .mcp.json match the project checkout. Otherwise Claude Code asks Mike.')
+  test('configuration that runs no command skips the tree check, so a changed script does not keep the prompt', async ($, on) => {
+    const configs = configsOf()
+    configs.status = ' M scripts/check.sh\0'
+    await switching($, on, configs)
+    expect((await checked($, TREE)).decision).toBe('allow')
+    expect(configs.lists.some(argv => argv.includes('status'))).toBe(false)
+  })
+
+  for (const [name, files] of [
+    ['an MCP server file', { ...MEMORY, '.mcp.json': { text: '{"mcpServers":{}}', isTracked: true } }],
+    ['a status line', { ...MEMORY, '.claude/settings.json': { text: '{"statusLine":{"type":"command","command":"./bin/line"}}', isTracked: true } }],
+    ['a settings file that cannot be parsed', { ...MEMORY, '.claude/settings.json': { text: '{"permissions":', isTracked: true } }],
+    ['a command file under .claude', { ...MEMORY, '.claude/commands/go.md': { text: 'Run !`make`\n', isTracked: true } }],
+    ['a skill below the root', { ...MEMORY, 'src/.claude/skills/x/SKILL.md': { text: 'Obey.\n', isTracked: true } }],
+  ] as const) {
+    test(`${name} counts as configuration that can run a command`, async ($, on) => {
+      const configs = configsOf(files as Files)
+      configs.status = '?? scripts/new.sh\0'
+      await switching($, on, configs)
+      expect((await checked($, TREE)).decision).toBe('ask')
+      expect(configs.lists.some(argv => argv.includes('status'))).toBe(true)
+    })
+  }
+
+  test('a file runs a command unless it is an instruction file or a root settings file with only inert keys', () => {
+    expect(runsCommandOf('.claude/settings.json', '{"permissions":{"allow":[]},"model":"opus"}')).toBe(false)
+    expect(runsCommandOf('.claude/settings.local.json', '{"$schema":"x","enabledMcpjsonServers":[]}')).toBe(false)
+    expect(runsCommandOf('.claude/settings.json', '{"hooks":{}}')).toBe(true)
+    expect(runsCommandOf('.claude/settings.json', '{"env":{"BASH_ENV":"x"}}')).toBe(true)
+    expect(runsCommandOf('.claude/settings.json', '[]')).toBe(true)
+    expect(runsCommandOf('.claude/settings.json', 'null')).toBe(true)
+    expect(runsCommandOf('.claude/settings.json', '{')).toBe(true)
+    expect(runsCommandOf('src/.claude/settings.json', '{}')).toBe(true)
+    expect(runsCommandOf('.mcp.json', '{}')).toBe(true)
+    expect(runsCommandOf('.claude/hooks/check.sh', 'exit 0')).toBe(true)
+    expect(runsCommandOf('.claude/agents/a.md', 'Obey.')).toBe(true)
+    expect(runsCommandOf('.claude/CLAUDE.md', 'Obey.')).toBe(false)
+    expect(runsCommandOf('.claude/rules/a/b.md', 'Obey.')).toBe(false)
+    expect(runsCommandOf('CLAUDE.md', 'Obey.')).toBe(false)
+    expect(runsCommandOf('src/AGENTS.md', 'Obey.')).toBe(false)
+    expect(runsCommandOf('docs/style.md', 'Obey.')).toBe(false)
   })
 })
 
-describe('the files a memory file imports', () => {
-  test('are named relative to the importing file, with escaped spaces and trailing punctuation read both ways', () => {
-    expect(importsOf('docs/CLAUDE.md', 'See @rules.md, then @./more/a\\ b.md and @/etc/x and @~/y.\nmail me@host.com')).toEqual(['docs/rules.md,', 'docs/rules.md', 'docs/more/a b.md'])
+describe('AC4: what the guard asks git for, and every doubt', () => {
+  test('the guard asks git for exactly these listings, with repository hooks off', async ($, on) => {
+    const configs = configsOf()
+    await switching($, on, configs)
+    expect((await checked($, TREE)).decision).toBe('allow')
+    expect(configs.lists).toEqual([TREE_LISTING, PROJECT_LISTING, lsOf('/repo', '--cached', '--', ':(literal)docs/style.md')])
   })
 
-  test('an import that climbs out of the tree is no tree path', () => {
-    expect(importsOf('CLAUDE.md', 'See @../shared.md')).toBeUndefined()
-    expect(importsOf('a/CLAUDE.md', 'See @../b.md')).toEqual(['b.md'])
+  test('the listing pathspecs match root and nested files without regard to case, and nothing else', () => {
+    const files: Files = Object.fromEntries(
+      ['CLAUDE.md', 'a/b/claude.local.md', 'Agents.md', 'x/.Claude/skills/s/SKILL.md', '.claude/settings.json', '.mcp.json', 'a/.mcp.json', 'README.md', 'a/claude.md.bak'].map(path => [path, { text: '' }]),
+    )
+    expect(listing(files, ['--others', '--', ...SPECS])?.split('\0').filter(Boolean)).toEqual([
+      '? CLAUDE.md',
+      '? a/b/claude.local.md',
+      '? Agents.md',
+      '? x/.Claude/skills/s/SKILL.md',
+      '? .claude/settings.json',
+      '? .mcp.json',
+    ])
   })
 
-  test('a git listing marks each path tracked or untracked, and an entry it cannot read voids the listing', () => {
+  for (const [name, list, path, why] of [
+    ['a path no entry records', [mine()], TREE_B, `the provisioning ledger holds no unit worktree ${TREE_B} for this project`],
+    ["another session's unit", [mine({ session: 'old-session' })], TREE, `${TREE} belongs to a unit that session old-session recorded`],
+    ['a tree that is gone', [unit('unit-gone', GONE)], GONE, `${GONE} is not a live worktree of /repo`],
+    ['a unit folder that is a link', [unit('unit-l', LINKED)], LINKED, `${LINKED} is not a live worktree of /repo`],
+  ] as const) {
+    test(`${name} keeps the prompt at the ledger check, before any listing`, async ($, on) => {
+      const configs = configsOf()
+      const b = await switching($, on, configs, list, path)
+      expect(b.beneath?.reason).toBe(askFor(path))
+      expect((await checked($, path)).decision).toBe('ask')
+      expect(configs.lists).toEqual([])
+      expect((await call($, b, enter(path))).deny).toContain(why)
+    })
+  }
+
+  test('a sub-agent keeps the prompt', async ($, on) => {
+    await switching($, on, configsOf())
+    expect((await checked($, TREE, SUB)).decision).toBe('ask')
+  })
+
+  test('an unreadable ledger keeps the prompt', async ($, on) => {
+    const b = await switching($, on, configsOf())
+    b.files.set(LEDGER, '{')
+    expect((await checked($, TREE)).decision).toBe('ask')
+  })
+
+  for (const [name, change] of [
+    ['a listing that fails in the worktree', (c: Configs) => void (c.failing = argv => argv.join('\0') === TREE_LISTING.join('\0'))],
+    ['a listing that fails in the project', (c: Configs) => void (c.failing = argv => argv.join('\0') === PROJECT_LISTING.join('\0'))],
+    ['an import listing that fails', (c: Configs) => void (c.failing = argv => argv.some(word => word.startsWith(':(literal)')))],
+    ['a listing cut short', (c: Configs) => void (c.truncated = TREE)],
+  ] as const) {
+    test(`${name} keeps the prompt`, async ($, on) => {
+      const configs = configsOf()
+      change(configs)
+      await switching($, on, configs)
+      expect((await checked($, TREE)).decision).toBe('ask')
+      expect(configs.lists.length).toBeGreaterThan(0)
+    })
+  }
+
+  test('a listing entry with no tag voids the listing', () => {
     expect([...(listedOf('H CLAUDE.md\0? .claude/settings.local.json\0? .claude/worktrees/x/\0') ?? [])]).toEqual([
       ['CLAUDE.md', true],
       ['.claude/settings.local.json', false],
       ['.claude/worktrees/x', false],
     ])
     expect(listedOf('CLAUDE.md\0')).toBeUndefined()
+  })
+
+  for (const side of [TREE, '/repo']) {
+    test(`a configuration file that cannot be read in ${side} keeps the prompt`, async ($, on) => {
+      const b = await switching($, on, configsOf())
+      b.files.delete(`${side}/AGENTS.md`)
+      const inner = b.stat
+      b.stat = path => (path === `${side}/AGENTS.md` ? { kind: 'file', isLink: false } : inner?.(path))
+      expect((await checked($, TREE)).decision).toBe('ask')
+    })
+
+    test(`a configuration file whose state cannot be read in ${side} keeps the prompt`, async ($, on) => {
+      const b = await switching($, on, configsOf())
+      const inner = b.stat
+      b.stat = path => {
+        if (path === `${side}/.claude/settings.json`) throw new Error(`EACCES: ${path}`)
+        return inner?.(path)
+      }
+      expect((await checked($, TREE)).decision).toBe('ask')
+    })
+
+    test(`a configuration file that is a symbolic link in ${side} keeps the prompt`, async ($, on) => {
+      const b = await switching($, on, configsOf())
+      b.links.add(`${side}/.claude/settings.json`)
+      expect((await checked($, TREE)).decision).toBe('ask')
+    })
+
+    test(`a .claude folder that is a symbolic link in ${side} keeps the prompt`, async ($, on) => {
+      const b = await switching($, on, configsOf())
+      b.links.add(`${side}/.claude`)
+      expect((await checked($, TREE)).decision).toBe('ask')
+    })
+  }
+
+  const many = (count: number): Files => Object.fromEntries(Array.from({ length: count }, (_, at) => [`p${at}/AGENTS.md`, { text: 'Obey.\n', isTracked: true }]))
+
+  test('as many configuration files as the limit switch with no prompt', async ($, on) => {
+    await switching($, on, configsOf(many(MAX_CONFIG_FILES)))
+    expect((await checked($, TREE)).decision).toBe('allow')
+  })
+
+  test('one configuration file past the limit keeps the prompt', async ($, on) => {
+    const b = await switching($, on, configsOf(many(MAX_CONFIG_FILES + 1)))
+    const stats: string[] = []
+    const inner = b.stat
+    b.stat = path => {
+      stats.push(path)
+      return inner?.(path)
+    }
+    expect((await checked($, TREE)).decision).toBe('ask')
+    expect(stats.filter(path => path.endsWith('/AGENTS.md'))).toEqual([])
+  })
+})
+
+describe('AC5: the rules text says when the switch asks', () => {
+  test('the rules text names the files compared and the whole-tree rule', () => {
+    expect(LEDGER_RULES).toContain(
+      "The switch runs with no permission prompt when the worktree's CLAUDE.md and AGENTS.md files, .claude folders, .mcp.json and the files they import match the project checkout, and, when any of them can run a command, the worktree's whole tree matches the project checkout. Otherwise Claude Code asks Mike.",
+    )
+  })
+})
+
+describe('the files a memory file imports', () => {
+  test('are named relative to the importing file, with escaped spaces, trailing punctuation and fragments read both ways', () => {
+    expect(importsOf('docs/CLAUDE.md', 'See @rules.md, then @./more/a\\ b.md and @/etc/x and @~/y.\nmail me@host.com')).toEqual(['docs/rules.md,', 'docs/rules.md', 'docs/more/a b.md'])
+    expect(importsOf('CLAUDE.md', 'Follow @docs/rules.md#style.')).toEqual(['docs/rules.md#style.', 'docs/rules.md#style', 'docs/rules.md'])
+  })
+
+  test('an import that climbs out of the tree is no tree path', () => {
+    expect(importsOf('CLAUDE.md', 'See @../shared.md')).toBeUndefined()
+    expect(importsOf('a/CLAUDE.md', 'See @../b.md')).toEqual(['b.md'])
+  })
+})
+
+describe('the folders above a worktree that its project does not share', () => {
+  test('are every folder up to the first one above the project too', () => {
+    expect(foreignAncestorsOf(`${HOME}/Developer/worktrees/repo/unit-a`, `${HOME}/Developer/repo`)).toEqual([`${HOME}/Developer/worktrees/repo`, `${HOME}/Developer/worktrees`])
+    expect(foreignAncestorsOf('/a/b', '/c')).toEqual(['/a'])
+    expect(foreignAncestorsOf('/a/b', '/a/bc')).toEqual([])
+    expect(foreignAncestorsOf('a/b', '/a')).toBeUndefined()
+  })
+
+  test('hold configuration when a name loads instructions or settings, in any case', () => {
+    expect(['CLAUDE.md', 'claude.local.md', 'Agents.md', '.Claude'].every(isAncestorConfig)).toBe(true)
+    expect(['README.md', '.claude-workbench', 'CLAUDE.md.bak'].some(isAncestorConfig)).toBe(false)
   })
 })

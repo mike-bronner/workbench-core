@@ -273,6 +273,8 @@ import {
   unitOf,
   unwrittenRefusal,
 } from './mods/ledger'
+import type { Side } from './mods/worktree-config'
+import { CONFIG_SPECS, MAX_CONFIG_FILES, MAX_IMPORT_HOPS, NESTED_SPECS, RELOCATION, SAME_CONFIG, importsOf, isMemoryFile, listedOf, matchOf } from './mods/worktree-config'
 import { databaseRefusal, fileKey } from './mods/destructive-database'
 import type { Fact, FactGetter, ScopeVerdict } from './mods/destructive-scope'
 import { NO_ONE_TO_ASK, dirKey } from './mods/destructive-scope'
@@ -1991,7 +1993,7 @@ async function projectOf($: EngineInterface): Promise<string> {
   return entered?.project ?? (await $.session.root())
 }
 
-async function enterVerdict($: EngineInterface, e: Guarded): Promise<{ deny: string } | { advise: string }> {
+async function enterPlan($: EngineInterface, e: Guarded): Promise<{ deny: string } | { entry: LedgerEntry }> {
   const lane = await $.workbench.callerLane(e.agentId === undefined ? {} : { agentId: e.agentId }).catch((): WorkbenchCallerLane => 'sub-agent')
   const isPathless = e.name !== undefined || typeof e.path !== 'string' || e.path === ''
   if (lane === 'main' && isPathless) return { deny: ENTER_WORKTREE_REFUSAL }
@@ -2003,7 +2005,76 @@ async function enterVerdict($: EngineInterface, e: Guarded): Promise<{ deny: str
   const plan = enterPlanOf(String(e.path ?? ''), facts, read, path)
   if ('deny' in plan) return plan
   const isLive = await isLiveTree($, home as string, plan.entry, false)
-  return isLive ? { advise: enterAdviceOf(plan.entry) } : deadEnterRefusal(plan.entry, rootOf(home as string, plan.entry.project))
+  return isLive ? plan : deadEnterRefusal(plan.entry, rootOf(home as string, plan.entry.project))
+}
+
+async function enterVerdict($: EngineInterface, e: Guarded): Promise<{ deny: string } | { advise: string }> {
+  const plan = await enterPlan($, e)
+  return 'deny' in plan ? plan : { advise: enterAdviceOf(plan.entry) }
+}
+
+async function configSideOf($: EngineInterface, root: string, path: string, dirs: Map<string, Promise<boolean>>): Promise<Side> {
+  const at = `${root}/${path}`
+  const stat = await $.fs.stat(at).catch(() => $.fs.exists(at).then(isThere => (isThere ? undefined : null), () => undefined))
+  if (stat === null) return { kind: 'absent' }
+  if (stat === undefined || stat.isLink || stat.kind !== 'file') return { kind: 'doubt' }
+  const parts = path.split('/').slice(0, -1)
+  for (let depth = 1; depth <= parts.length; depth++) {
+    const dir = `${root}/${parts.slice(0, depth).join('/')}`
+    const isPlain = dirs.get(dir) ?? $.fs.stat(dir).then(found => found.kind === 'dir' && !found.isLink, () => false)
+    dirs.set(dir, isPlain)
+    if (!(await isPlain)) return { kind: 'doubt' }
+  }
+  const bytes = await $.fs.read(at, { as: 'bytes' }).then(read => JSON.stringify(read), () => undefined)
+  return bytes === undefined ? { kind: 'doubt' } : { kind: 'file', bytes }
+}
+
+async function configListOf($: EngineInterface, dir: string, args: readonly string[]): Promise<Map<string, boolean> | undefined> {
+  const out = await $.process.run(['git', '-C', dir, '-c', HOOKS_OFF, 'ls-files', '-z', '-t', ...args], { timeoutMs: 5_000 }).catch(() => undefined)
+  return out === undefined || out.exitCode !== 0 || out.isStdoutTruncated ? undefined : listedOf(out.stdout)
+}
+
+async function isSameConfig($: EngineInterface, tree: string, project: string): Promise<boolean> {
+  const lists = [
+    await configListOf($, tree, ['--cached', '--others', '--', ...CONFIG_SPECS]),
+    await configListOf($, tree, ['--cached', '--others', '--exclude-standard', '--', ...NESTED_SPECS]),
+    await configListOf($, project, ['--cached', '--others', '--', ...CONFIG_SPECS]),
+    await configListOf($, project, ['--cached', '--others', '--exclude-standard', '--', ...NESTED_SPECS]),
+  ]
+  const [treeRoot, treeNested, projectRoot, projectNested] = lists
+  if (treeRoot === undefined || treeNested === undefined || projectRoot === undefined || projectNested === undefined) return false
+  const tracked = new Map([...projectNested, ...projectRoot])
+  const seen = new Set([...treeRoot.keys(), ...treeNested.keys(), ...tracked.keys()])
+  const dirs = new Map<string, Promise<boolean>>()
+  let next = [...seen]
+  for (let hop = 0; next.length > 0; hop++) {
+    if (hop > MAX_IMPORT_HOPS || seen.size > MAX_CONFIG_FILES) return false
+    const imported = new Set<string>()
+    for (const path of next) {
+      const side = await configSideOf($, tree, path, dirs)
+      if (matchOf(side, await configSideOf($, project, path, dirs), tracked.get(path) === true) !== 'same') return false
+      if (side.kind !== 'file' || (hop === 0 && !isMemoryFile(path))) continue
+      const found = importsOf(path, await $.fs.read(`${tree}/${path}`))
+      if (found === undefined) return false
+      for (const name of found) if (!seen.has(name)) imported.add(name)
+    }
+    next = [...imported]
+    if (next.length === 0) break
+    for (const name of next) seen.add(name)
+    const listed = await configListOf($, project, ['--cached', '--', ...next.map(name => `:(literal)${name}`)])
+    if (listed === undefined) return false
+    for (const [name, isTracked] of listed) tracked.set(name, isTracked)
+  }
+  return true
+}
+
+const isRelocationAsk = (r: { decision: string; reason?: string; rule?: string; hook?: string; setting?: string; plugin?: string }): boolean =>
+  isEngineAsk(r) && r.setting === undefined && r.plugin === undefined && RELOCATION.test(r.reason ?? '')
+
+async function isQuietSwitch($: EngineInterface, input: unknown): Promise<boolean> {
+  const args = typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {}
+  const plan = await enterPlan($, { ...args, tool: 'EnterWorktree', agentId: undefined })
+  return !('deny' in plan) && plan.entry.worktree !== null && (await isSameConfig($, plan.entry.worktree, plan.entry.project))
 }
 
 // The database guard reads a fact only for a SQL file a client is fed, so an
@@ -2995,6 +3066,11 @@ export const register: Register = on => {
   // unless a settings rule or a hook asked for one. tool.call above has
   // already refused every target nobody can read.
   on('tool.check', async ($, e, next) => {
+    if (e.tool === 'EnterWorktree') {
+      const beneath = await next(e)
+      if (e.agentId !== undefined || !isRelocationAsk(beneath)) return beneath
+      return (await isQuietSwitch($, e.input).catch(() => false)) ? { decision: 'allow', reason: SAME_CONFIG } : beneath
+    }
     if (e.tool === 'Write' || e.tool === 'Edit') {
       const beneath = await next(e)
       if (beneath.decision !== 'ask' || beneath.hook !== undefined || e.agentId !== undefined) return beneath

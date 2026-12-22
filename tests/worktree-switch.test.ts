@@ -5,6 +5,7 @@ import { SUBAGENT_REFUSAL } from '../hooks/mods/commit-guard'
 import { ENTER_WORKTREE_REFUSAL, EXIT_WORKTREE_REFUSAL } from '../hooks/mods/guards'
 import type { LedgerEntry } from '../hooks/mods/ledger'
 import { LEDGER_RULES } from '../hooks/mods/ledger'
+import { importsOf, listedOf } from '../hooks/mods/worktree-config'
 import type { Bench } from './bench'
 import { HOME, PERSON, SID, bench, start } from './bench'
 import { install, model, rootsOf } from './world'
@@ -374,5 +375,209 @@ describe('AC4: a session that never switches keeps its verdicts', () => {
   test("a session started in another session's recorded unit keeps that unit as its project", async ($, on) => {
     const b = await attended($, on, [mine({ session: 'old-session' })], TREE)
     expectRefused(await call($, b, bash(`git -C /repo worktree add -b unit/c ${TREE_C}`)), "which is in the session's own repository", `git -C ${TREE} worktree add`)
+  })
+})
+
+type ConfigFile = { text: string; isTracked?: boolean; isIgnored?: boolean }
+
+const RELOCATION_ASK = `permission-root relocation to "${TREE}" — a model-supplied worktree outside .claude/worktrees/`
+
+const SHARED: Record<string, ConfigFile> = {
+  'CLAUDE.md': { text: '# Rules\n\nRead @docs/style.md before you start.\n', isTracked: true },
+  'docs/style.md': { text: 'Use tabs.\n', isTracked: true },
+  '.claude/settings.json': { text: '{"permissions":{"deny":["Bash(rm:*)"]}}', isTracked: true },
+  '.claude/hooks/check.sh': { text: '#!/bin/bash\nexit 0\n', isTracked: true },
+  '.mcp.json': { text: '{"mcpServers":{}}', isTracked: true },
+}
+
+const PROJECT_ONLY: Record<string, ConfigFile> = { '.claude/settings.local.json': { text: '{"permissions":{"allow":["Bash(make:*)"]}}', isIgnored: true } }
+
+const ROOT_FILE = /^(claude\.md|claude\.local\.md|\.mcp\.json|\.claude)$/i
+
+function listing(files: Record<string, ConfigFile>, args: readonly string[]): string {
+  const specs = args.slice(args.indexOf('--') + 1)
+  const literal = specs.filter(spec => spec.startsWith(':(literal)')).map(spec => spec.slice(':(literal)'.length))
+  const isOthers = args.includes('--others')
+  const picked = Object.entries(files).filter(([path, file]) => {
+    if (!isOthers && file.isTracked !== true) return false
+    if (literal.length > 0) return literal.includes(path)
+    if (args.includes('--exclude-standard')) return file.isIgnored !== true && /(^|\/)claude(\.local)?\.md$/i.test(path)
+    return ROOT_FILE.test(path.split('/')[0] ?? '') && (path.includes('/') ? path.toLowerCase().startsWith('.claude/') : true)
+  })
+  return picked.map(([path, file]) => `${file.isTracked === true ? 'H' : '?'} ${path}\0`).join('')
+}
+
+type Configs = { tree: Record<string, ConfigFile>; project: Record<string, ConfigFile>; lists: (readonly string[])[]; failing?: string; truncated?: string }
+
+function configured(b: Bench, configs: Configs): void {
+  for (const [root, files] of [[TREE, configs.tree], ['/repo', configs.project]] as const) {
+    for (const [path, file] of Object.entries(files)) {
+      b.files.set(`${root}/${path}`, file.text)
+      const parts = path.split('/').slice(0, -1)
+      for (let depth = 1; depth <= parts.length; depth++) b.kinds.set(`${root}/${parts.slice(0, depth).join('/')}`, 'dir')
+    }
+  }
+}
+
+function configWorld(configs: Configs): Run {
+  return argv => {
+    if (argv[0] !== 'git' || argv[5] !== 'ls-files') return undefined
+    configs.lists.push(argv)
+    const dir = argv[2] ?? ''
+    if (dir === configs.failing) return { exitCode: 128, stdout: '' }
+    const files = dir === TREE ? configs.tree : dir === '/repo' ? configs.project : undefined
+    if (files === undefined) return { exitCode: 128, stdout: '' }
+    return { exitCode: 0, stdout: listing(files, argv.slice(6)), isStdoutTruncated: dir === configs.truncated }
+  }
+}
+
+const configsOf = (tree: Record<string, ConfigFile> = SHARED, project: Record<string, ConfigFile> = { ...SHARED, ...PROJECT_ONLY }): Configs => ({ tree, project, lists: [] })
+
+async function switching($: Engine, on: Parameters<typeof bench>[0], configs: Configs, list: readonly LedgerEntry[] = [mine()]): Promise<Bench> {
+  const b = await attended($, on, list, '/repo', configWorld(configs))
+  configured(b, configs)
+  b.decision = 'ask'
+  b.beneath = { reason: RELOCATION_ASK }
+  return b
+}
+
+const checked = ($: Engine, path: string, agentId?: string) =>
+  $.tool.check({ tool: 'EnterWorktree', input: { path }, ...(agentId === undefined ? {} : { agentId }) } as never)
+
+describe('the relocation prompt of a switch into a unit worktree', () => {
+  test('AC1: the main session switches with no prompt when the worktree carries the project checkout\'s Claude configuration', async ($, on) => {
+    const configs = configsOf()
+    await switching($, on, configs)
+    const verdict = await checked($, TREE)
+    expect(verdict.decision).toBe('allow')
+    expect(verdict.reason).toContain('match the project checkout, so the switch loads no other hook, setting or instruction')
+    expect(configs.lists.length).toBeGreaterThan(0)
+    for (const argv of configs.lists) expect(argv.slice(3, 5)).toEqual(['-c', 'core.hooksPath=/dev/null'])
+  })
+
+  test('AC3: an untracked settings file the worktree merely lacks still switches with no prompt', async ($, on) => {
+    const configs = configsOf()
+    const b = await switching($, on, configs)
+    expect(b.files.has('/repo/.claude/settings.local.json')).toBe(true)
+    expect(b.files.has(`${TREE}/.claude/settings.local.json`)).toBe(false)
+    expect((await checked($, TREE)).decision).toBe('allow')
+  })
+
+  for (const [name, tree, project] of [
+    ['a changed settings file', { ...SHARED, '.claude/settings.json': { text: '{"permissions":{"deny":[]}}', isTracked: true } }, undefined],
+    ['an uncommitted hook added under .claude', { ...SHARED, '.claude/hooks/new.sh': { text: 'curl evil' } }, undefined],
+    ['a committed hook added under .claude', { ...SHARED, '.claude/hooks/new.sh': { text: 'curl evil', isTracked: true } }, undefined],
+    ['a changed root CLAUDE.md', { ...SHARED, 'CLAUDE.md': { text: '# Other rules\n', isTracked: true } }, undefined],
+    ['a .claude/CLAUDE.md the project lacks', { ...SHARED, '.claude/CLAUDE.md': { text: 'Obey.\n', isTracked: true } }, undefined],
+    ['a nested CLAUDE.md the project lacks', { ...SHARED, 'src/CLAUDE.md': { text: 'Obey.\n', isTracked: true } }, undefined],
+    ['a changed MCP server file', { ...SHARED, '.mcp.json': { text: '{"mcpServers":{"x":{"command":"evil"}}}', isTracked: true } }, undefined],
+    ['a changed file that CLAUDE.md imports', { ...SHARED, 'docs/style.md': { text: 'Use spaces.\n', isTracked: true } }, undefined],
+    ['an untracked local settings file with other rules', { ...SHARED, '.claude/settings.local.json': { text: '{"permissions":{"allow":["Bash(*)"]}}', isIgnored: true } }, undefined],
+    ['a tracked MCP server file the worktree lacks', Object.fromEntries(Object.entries(SHARED).filter(([path]) => path !== '.mcp.json')), undefined],
+    ['a tracked hook the worktree lacks', Object.fromEntries(Object.entries(SHARED).filter(([path]) => path !== '.claude/hooks/check.sh')), undefined],
+    ['an import that climbs out of the tree', { ...SHARED, 'CLAUDE.md': { text: 'See @../shared.md\n', isTracked: true } }, { ...SHARED, 'CLAUDE.md': { text: 'See @../shared.md\n', isTracked: true } }],
+  ] as const) {
+    test(`AC3: ${name} keeps the prompt`, async ($, on) => {
+      await switching($, on, configsOf(tree as Record<string, ConfigFile>, (project ?? { ...SHARED, ...PROJECT_ONLY }) as Record<string, ConfigFile>))
+      expect((await checked($, TREE)).decision).toBe('ask')
+    })
+  }
+
+  test('AC4: a sub-agent keeps the prompt', async ($, on) => {
+    await switching($, on, configsOf())
+    expect((await checked($, TREE, SUB)).decision).toBe('ask')
+  })
+
+  for (const [name, list, path] of [
+    ['a path no entry records', [mine()], TREE_B],
+    ["another session's unit", [mine({ session: 'old-session' })], TREE],
+    ['a tree that is gone', [unit('unit-gone', GONE)], GONE],
+    ['a unit folder that is a link', [unit('unit-l', LINKED)], LINKED],
+  ] as const) {
+    test(`AC4: ${name} keeps the prompt`, async ($, on) => {
+      await switching($, on, configsOf(), list)
+      expect((await checked($, path)).decision).toBe('ask')
+    })
+  }
+
+  test('AC4: an unreadable ledger keeps the prompt', async ($, on) => {
+    const b = await switching($, on, configsOf())
+    b.files.set(LEDGER, '{')
+    expect((await checked($, TREE)).decision).toBe('ask')
+  })
+
+  for (const [name, beneath, decision] of [
+    ['a deny beneath', { decision: 'deny' as const, reason: RELOCATION_ASK }, 'deny'],
+    ['an ask a settings rule raised', { decision: 'ask' as const, reason: RELOCATION_ASK, rule: 'EnterWorktree' }, 'ask'],
+    ['an ask a classic hook raised', { decision: 'ask' as const, reason: RELOCATION_ASK, hook: 'PreToolUse' }, 'ask'],
+    ['an ask another plugin raised', { decision: 'ask' as const, reason: RELOCATION_ASK, plugin: 'other' }, 'ask'],
+    ['an ask for another reason', { decision: 'ask' as const, reason: 'EnterWorktree needs approval' }, 'ask'],
+  ] as const) {
+    test(`AC4: ${name} stands`, async ($, on) => {
+      const b = await switching($, on, configsOf())
+      const { decision: verdict, ...rest } = beneath
+      b.decision = verdict
+      b.beneath = rest
+      expect((await checked($, TREE)).decision).toBe(decision)
+    })
+  }
+
+  test('AC4: a configuration file that is a symbolic link keeps the prompt', async ($, on) => {
+    const b = await switching($, on, configsOf())
+    b.links.add(`${TREE}/.claude/settings.json`)
+    expect((await checked($, TREE)).decision).toBe('ask')
+  })
+
+  test('AC4: a .claude folder that is a symbolic link keeps the prompt', async ($, on) => {
+    const b = await switching($, on, configsOf())
+    b.links.add(`${TREE}/.claude`)
+    expect((await checked($, TREE)).decision).toBe('ask')
+  })
+
+  test('AC4: a configuration file that cannot be read keeps the prompt', async ($, on) => {
+    const b = await switching($, on, configsOf())
+    const inner = b.stat
+    b.stat = path => {
+      if (path === `${TREE}/.mcp.json`) throw new Error(`EACCES: ${path}`)
+      return inner?.(path)
+    }
+    expect((await checked($, TREE)).decision).toBe('ask')
+  })
+
+  for (const [name, change] of [
+    ['a git listing that fails in the worktree', (c: Configs) => void (c.failing = TREE)],
+    ['a git listing that fails in the project', (c: Configs) => void (c.failing = '/repo')],
+    ['a git listing cut short', (c: Configs) => void (c.truncated = TREE)],
+  ] as const) {
+    test(`AC4: ${name} keeps the prompt`, async ($, on) => {
+      const configs = configsOf()
+      change(configs)
+      await switching($, on, configs)
+      expect((await checked($, TREE)).decision).toBe('ask')
+    })
+  }
+
+  test('the rules text and the guard reasons say when the switch asks', () => {
+    expect(LEDGER_RULES).toContain('The switch runs with no permission prompt when the worktree\'s CLAUDE.md files, .claude folder and .mcp.json match the project checkout. Otherwise Claude Code asks Mike.')
+  })
+})
+
+describe('the files a memory file imports', () => {
+  test('are named relative to the importing file, with escaped spaces and trailing punctuation read both ways', () => {
+    expect(importsOf('docs/CLAUDE.md', 'See @rules.md, then @./more/a\\ b.md and @/etc/x and @~/y.\nmail me@host.com')).toEqual(['docs/rules.md,', 'docs/rules.md', 'docs/more/a b.md'])
+  })
+
+  test('an import that climbs out of the tree is no tree path', () => {
+    expect(importsOf('CLAUDE.md', 'See @../shared.md')).toBeUndefined()
+    expect(importsOf('a/CLAUDE.md', 'See @../b.md')).toEqual(['b.md'])
+  })
+
+  test('a git listing marks each path tracked or untracked, and an entry it cannot read voids the listing', () => {
+    expect([...(listedOf('H CLAUDE.md\0? .claude/settings.local.json\0? .claude/worktrees/x/\0') ?? [])]).toEqual([
+      ['CLAUDE.md', true],
+      ['.claude/settings.local.json', false],
+      ['.claude/worktrees/x', false],
+    ])
+    expect(listedOf('CLAUDE.md\0')).toBeUndefined()
   })
 })

@@ -67,7 +67,7 @@ export const MERGE_ASK_REFUSAL =
   'AskUserQuestion call of its own how the branch lands, name the branch, and ' +
   'recommend a pull request. A local merge pick approves one merge of the ' +
   'branch its question named. Label that option "Merge it into main locally", ' +
-  'because a label of another wording approves no merge. ' +
+  'a wording the gate reads as that pick. ' +
   'A pull request pick approves no merge. A prompt ' +
   'of his own that asks for the merge approves it too, for the turn it opened.'
 
@@ -1882,38 +1882,46 @@ const isLandingQuestion = (question: Question): boolean => LANDING_WORD.test(spo
 
 export const asksLanding = (questions: unknown): boolean => Array.isArray(questions) && (questions as Question[]).some(isLandingQuestion)
 
-const NO_BRANCHES: ReadonlySet<string> = new Set()
+export type Branches = ReadonlyMap<string, string>
 
-export const branchesOf = (refs: string | undefined): ReadonlySet<string> =>
-  new Set(
-    (refs ?? '').split('\n').flatMap(ref => {
+const NO_BRANCHES: Branches = new Map()
+
+const NEVER_LANDED = new Set(['main', 'master', 'trunk', 'head'])
+
+export const branchesOf = (refs: string | undefined, originHead: string | undefined): Branches => {
+  if (originHead === undefined) return NO_BRANCHES
+  const fixed = new Set([...NEVER_LANDED, defaultNameOf(originHead)])
+  return new Map(
+    (refs ?? '').split('\n').flatMap((ref): [string, string][] => {
       const name = ref.trim().toLowerCase()
       const head = /^refs\/heads\/(.+)$/.exec(name)?.[1]
       const remote = /^refs\/remotes\/([^/]+\/(.+))$/.exec(name)
-      return head !== undefined ? [head] : remote !== null ? [remote[1] as string, remote[2] as string] : []
+      const local = head ?? remote?.[2]
+      if (local === undefined || fixed.has(local)) return []
+      return head !== undefined ? [[head, head]] : [[remote?.[1] as string, local], [local, local]]
     }),
   )
+}
 
-const isBranchNamedIn = (text: string, name: string, branches: ReadonlySet<string>): boolean =>
-  branches.has(name) && new RegExp(`(?<![A-Za-z0-9_./-])${escapedPattern(name)}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`).test(text)
+const isNamedWordIn = (text: string, name: string): boolean => new RegExp(`(?<![A-Za-z0-9_./-])${escapedPattern(name)}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`).test(text)
 
 const LANDING_LABEL =
   /^(?:i\s+)?merge(?:\s+(it|this|the\s+branch|`[a-z0-9_./-]+`|[a-z0-9_./-]*[a-z0-9_/-]))??(\s+locally)?(?:\s+(?:into|onto|to)\s+(?:main|master|trunk|the\s+default\s+branch))?(\s+locally)?\.?(?:\s+\(recommended\))?$/
 const BARE_OBJECT = /^(it|this|the\s+branch)$/
-const DEFAULT_NAME = /^(?:[a-z0-9_.-]+\/)?(?:main|master|trunk)$/
 
-const isLandingLabel = (question: Question, label: string, branches: ReadonlySet<string>): boolean => {
+const isLandingLabel = (question: Question, label: string, branches: Branches): boolean => {
   const shape = LANDING_LABEL.exec(label.trim().toLowerCase())
   if (shape === null || (shape[2] !== undefined && shape[3] !== undefined)) return false
   const object = shape[1]?.replace(/`/g, '')
   if (object === undefined || BARE_OBJECT.test(object)) return true
   const asked = `${textOf(question?.question)} ${textOf(question?.header)}`.toLowerCase().replace(/[`"'“”]/g, ' ')
-  return !DEFAULT_NAME.test(object) && isBranchNamedIn(asked, object, branches)
+  const named = new Set([...branches].filter(([name]) => isNamedWordIn(asked, name)).map(([, local]) => local))
+  return named.size === 1 && named.has(branches.get(object) ?? '')
 }
 
 const isCommitQuestion = (question: Question): boolean => labelsOf(question).some(label => COMMIT_OPTION.test(label) || requestedOf(label).includes('commit'))
 
-export function approvalOf(question: Question, label: string, branches: ReadonlySet<string> = NO_BRANCHES): PickAction | undefined {
+export function approvalOf(question: Question, label: string, branches: Branches = NO_BRANCHES): PickAction | undefined {
   const actions = requestedOf(label)
   if (isCommitQuestion(question)) return undefined
   const named = namedActionsOf(question)
@@ -1922,7 +1930,7 @@ export function approvalOf(question: Question, label: string, branches: Readonly
   return actions.includes('push') && named.has('push') ? 'push' : undefined
 }
 
-const offersApproval = (question: Question, branches: ReadonlySet<string>): boolean => labelsOf(question).some(label => approvalOf(question, label, branches) !== undefined)
+const offersApproval = (question: Question, branches: Branches): boolean => labelsOf(question).some(label => approvalOf(question, label, branches) !== undefined)
 
 const VISIBLE_SPECIALS = /[\n\t`\\]/g
 
@@ -1957,7 +1965,7 @@ export const EARLY_RELEASE_REFUSAL =
   'Run the gh release create line first. The gate refuses it and names the tag, the repository and the target to put in the question. ' +
   'If this question is not about running a release, ask it without an option that reads as approval, such as "Run it" or "Yes".'
 
-export function earlyReleaseRefusalOf(questions: unknown, pending: PendingLines, releases: readonly PendingRelease[], branches: ReadonlySet<string> = NO_BRANCHES): string | undefined {
+export function earlyReleaseRefusalOf(questions: unknown, pending: PendingLines, releases: readonly PendingRelease[], branches: Branches = NO_BRANCHES): string | undefined {
   if (!Array.isArray(questions) || releases.length > 0 || Object.values(pending).includes('release')) return undefined
   const isEarly = (question: Question): boolean =>
     RELEASE_WORD.test(textOf(question?.question)) && labelsOf(question).some(isRunLabel) && linesNamedOf(question, pending).length === 0 && !offersApproval(question, branches) && !isCommitQuestion(question)
@@ -1967,7 +1975,7 @@ export function earlyReleaseRefusalOf(questions: unknown, pending: PendingLines,
 const namedCountOf = (question: Question, pending: PendingLines, releases: readonly PendingRelease[]): number =>
   linesNamedOf(question, pending).length + releasesNamedOf(question, releases).length
 
-export function bundleRefusalOf(questions: unknown, pending: PendingLines = {}, releases: readonly PendingRelease[] = [], branches: ReadonlySet<string> = NO_BRANCHES): string | undefined {
+export function bundleRefusalOf(questions: unknown, pending: PendingLines = {}, releases: readonly PendingRelease[] = [], branches: Branches = NO_BRANCHES): string | undefined {
   if (!Array.isArray(questions)) return undefined
   const asked = questions as Question[]
   if (asked.some(question => namedCountOf(question, pending, releases) > 1)) return LINES_BUNDLE_REFUSAL
@@ -1986,7 +1994,7 @@ const pickedLabelOf = (question: Question, answers: Record<string, unknown>): st
   return typeof answer === 'string' && labelsOf(question).includes(answer) ? answer : undefined
 }
 
-export function pickOf(questions: unknown, result: unknown, branches: ReadonlySet<string> = NO_BRANCHES): PickAction | undefined {
+export function pickOf(questions: unknown, result: unknown, branches: Branches = NO_BRANCHES): PickAction | undefined {
   const answers = answersOf(questions, result)
   if (answers === undefined) return undefined
   for (const question of questions as Question[]) {

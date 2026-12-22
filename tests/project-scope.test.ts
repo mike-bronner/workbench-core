@@ -21,7 +21,9 @@ const brief = (workdir: string) =>
 
 const DIRS = new Set(['/', '/repo', '/repo/src', '/repo/.git', '/wt', '/wt/src', '/other', '/other/.git', '/scratch', '/scratch/run.1', HOME, `${HOME}/.git`, `${HOME}/proj`, `${HOME}/proj/.git`])
 
-const REPOS: Record<string, { top: string; common: string }> = {
+type Repo = { top: string; common: string; gitDir?: string }
+
+const REPOS: Record<string, Repo> = {
   '/repo': { top: '/repo', common: '/repo/.git' },
   '/repo/src': { top: '/repo', common: '/repo/.git' },
   '/wt': { top: '/wt', common: '/repo/.git' },
@@ -30,7 +32,6 @@ const REPOS: Record<string, { top: string; common: string }> = {
   [`${HOME}/proj`]: { top: `${HOME}/proj`, common: `${HOME}/proj/.git` },
 }
 
-type Repo = { top: string; common: string; gitDir?: string }
 type World = { repos?: Record<string, Repo | undefined>; gitFails?: boolean; dirs?: Record<string, string | null>; gits?: string[][] }
 
 function model(b: Bench, world: World = {}) {

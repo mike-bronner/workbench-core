@@ -457,6 +457,51 @@ describe('AC2: a commit question approves nothing, and its labels never approve 
         expect([asked, label, answeredOf(question(asked, [label, 'Leave it']), label, refs)]).toEqual([asked, label, 'merge'])
     }
   })
+
+  test('a label that names the default branch anywhere but as the place the merge goes approves no merge, whatever words surround it', () => {
+    const refs = 'refs/heads/main\nrefs/heads/feat/x\nrefs/remotes/origin/main\nrefs/remotes/origin/feat/x'
+    const asked = 'How should feat/x land? It is behind origin/main.'
+    for (const label of [
+      'Merge main.',
+      'Merge origin/main.',
+      'Merge the latest main first',
+      'Merge latest main first',
+      'Merge the main branch first',
+      'Merge the default branch first',
+      'Merge in the newest origin/main before landing',
+      'Merge the newest origin/main first',
+      'Merge the latest origin/main',
+      'Merge the newest main.',
+      'Merge the changes from main first',
+      'Merge it to catch up with main',
+      'Merge it with main first',
+      'Merge it with the default branch first',
+      'Merge it into main with the latest main',
+    ]) {
+      expect([label, answeredOf(question(asked, [label, 'Leave it']), label, refs)]).toEqual([label, undefined])
+      expect([label, answeredOf(question(asked, [label, 'Leave it']), label)]).toEqual([label, undefined])
+    }
+  })
+
+  test('a label that names the default branch only as the place the merge goes still approves the merge, and one that names a remote target keeps its answer', () => {
+    const refs = 'refs/heads/main\nrefs/heads/feat/x\nrefs/remotes/origin/main\nrefs/remotes/origin/feat/x'
+    const asked = 'How should feat/x land? It is behind origin/main.'
+    expect(answeredOf(question(asked, ['Merge feat/x into main locally', 'Leave it']), 'Merge feat/x into main locally', refs)).toBe('merge')
+    for (const label of [
+      'Merge locally',
+      'Merge it into main',
+      'Merge into main',
+      'Merge into main.',
+      'Merge locally into the default branch',
+      'I merge it into main locally',
+      'Merge it onto main',
+      'Merge to main',
+    ]) {
+      expect([label, answeredOf(question(asked, [label, 'Leave it']), label, refs)]).toEqual([label, 'merge'])
+      expect([label, answeredOf(question(asked, [label, 'Leave it']), label)]).toEqual([label, 'merge'])
+    }
+    expect(answeredOf(question(asked, ['Merge into origin/main', 'Leave it']), 'Merge into origin/main', refs)).toBeUndefined()
+  })
 })
 
 describe('AC3: a commit approves no push and no merge, and each gets its own', () => {
@@ -507,7 +552,20 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
     b.repos['/repo'] = { head: 'c1', pushed: 'c1', refs: 'refs/heads/main\nrefs/heads/feat/x\nrefs/remotes/origin/main' }
     await session($)
     const asked = 'How should feat/x land? It is behind origin/main.'
-    for (const label of ['Merge origin/main into it', 'Merge main into it', 'Merge origin/main into feat/x', 'Merge main into the branch']) {
+    for (const label of [
+      'Merge origin/main into it',
+      'Merge main into it',
+      'Merge origin/main into feat/x',
+      'Merge main into the branch',
+      'Merge main.',
+      'Merge origin/main.',
+      'Merge the latest main first',
+      'Merge latest main first',
+      'Merge the main branch first',
+      'Merge the default branch first',
+      'Merge in the newest origin/main before landing',
+      'Merge the newest origin/main first',
+    ]) {
       await pick($, b, label, [question(asked, [label, 'Open a pull request'])])
       expect([label, await bash($, b, 'git merge feat/x')]).toEqual([label, expect.stringMatching(DECLINED.merge)])
     }

@@ -1906,13 +1906,15 @@ const unnamedOf = (question: Question, label: string, branches: ReadonlySet<stri
 }
 
 const DEFAULT_TARGET = /^(main|master|trunk|default)$/
-const DEFAULT_SOURCE = /\bmerg(e|es|ed|ing)\s+([a-z0-9_.-]+\/)?(main|master|trunk)(?![a-z0-9_./-])/
+const DEFAULT_NAME = /(?<![a-z0-9_./-])(?:[a-z0-9_.-]+\/)?(?:main|master|trunk)(?![a-z0-9_/-]|\.[a-z0-9_])|\bdefault\s+branch\b/g
+const MERGE_DESTINATION = /\b(?:into|onto|to)\s+(?:the\s+)?$/
 const INTO_TARGET = /\binto\s+(?:the\s+)?([a-z0-9_./-]+)/
 
 const isSyncLabel = (label: string): boolean => {
   const text = label.toLowerCase().replace(/[`"'“”]/g, ' ')
   const target = INTO_TARGET.exec(text)?.[1]?.replace(/\.+$/, '')
-  return DEFAULT_SOURCE.test(text) || (target !== undefined && !DEFAULT_TARGET.test(target))
+  const namesDefaultElsewhere = [...text.matchAll(DEFAULT_NAME)].some(found => !MERGE_DESTINATION.test(text.slice(0, found.index)))
+  return namesDefaultElsewhere || (target !== undefined && !DEFAULT_TARGET.test(target))
 }
 
 const isCommitQuestion = (question: Question): boolean => labelsOf(question).some(label => COMMIT_OPTION.test(label) || requestedOf(label).includes('commit'))

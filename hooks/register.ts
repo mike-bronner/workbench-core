@@ -245,6 +245,9 @@ import {
   LOCK_WAIT_MS,
   PRUNE_AFTER_MS,
   corruptRefusal,
+  deadEnterRefusal,
+  enterAdviceOf,
+  enterPlanOf,
   lockedRefusal,
   isOutsideForm,
   isProvisioningLine,
@@ -1221,7 +1224,7 @@ async function unitLandingDirsOf($: EngineInterface, landings: readonly Landing[
     const refs = await landedRefsOf($, landing, at)
     if (refs !== null && refs.length === 0) continue
     const home = await $.env.get('HOME')
-    const branches = home ? unitBranchesOf(await ledgerRead($, ledgerPathOf(home)), await $.session.root()) : undefined
+    const branches = home ? unitBranchesOf(await ledgerRead($, ledgerPathOf(home)), await projectOf($)) : undefined
     if (refs === null || branches === undefined || refs.some(ref => namesUnitBranch(ref, branches))) found.push(at)
   }
   return found
@@ -1274,7 +1277,7 @@ async function defaultRemoteOf(git: (args: string[]) => Promise<string | undefin
 }
 
 async function projectDirOf($: EngineInterface, path: string): Promise<string | undefined> {
-  const project = await answerFact($, dirKey(await $.session.root()))
+  const project = await answerFact($, dirKey(await projectOf($)))
   const real = await answerFact($, dirKey(path))
   if (project === null || project === '/' || real === null) return undefined
   const repo = await repoOf($, project)
@@ -1863,7 +1866,7 @@ const answerFact = ($: EngineInterface, key: string): Promise<Fact> => answerFac
 
 const settled = <T>($: EngineInterface, judge: (get: FactGetter) => T): Promise<T> => settledOf(factHostOf($), judge)
 
-const scopeSessionOf = ($: EngineInterface): ScopeSession => ({ cwd: () => $.session.cwd(), ids: async () => ({ sessionId: await $.session.id(), project: await $.session.root() }) })
+const scopeSessionOf = ($: EngineInterface): ScopeSession => ({ cwd: () => $.session.cwd(), ids: async () => ({ sessionId: await $.session.id(), project: await projectOf($) }) })
 
 const scopeOf = async ($: EngineInterface, line: string, parse: WorkbenchShellParse, home: string | undefined, context?: ScopeContextOnce): Promise<ScopeVerdict> =>
   scopeOfHost(factHostOf($), line, parse, home, scopeSessionOf($), context)
@@ -1882,7 +1885,7 @@ async function cdLineClears($: EngineInterface, line: string, parse: WorkbenchSh
 }
 
 const scopeRootsOf = async ($: EngineInterface): Promise<{ project: Fact; roots: string[]; fields: string[][] }> =>
-  scopeRootsOfHost(factHostOf($), await $.session.id(), await $.session.root())
+  scopeRootsOfHost(factHostOf($), await $.session.id(), await projectOf($))
 
 async function repoOf($: EngineInterface, dir: string, isQuiet = false): Promise<{ top: string; common: string } | undefined> {
   const { exitCode, stdout } = await $.process.run(['git', '-C', dir, ...(isQuiet ? ['-c', HOOKS_OFF] : []), 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { timeoutMs: 10_000 })
@@ -1948,20 +1951,59 @@ async function ledgerHoldOf($: EngineInterface, path: string, home: string | und
   }
   const session = await $.session.id()
   const own = held.filter(entry => entry.session === session)
-  for (const entry of own) if (await isLiveOutsideTree($, home, entry)) return 'granted'
+  for (const entry of own) if (await isLiveTree($, home, entry)) return 'granted'
   const other = held.find(entry => entry.session !== session)
   if (other !== undefined) return { kind: 'other', session: other.session, worktree: other.worktree as string }
   const [stale] = own
   return stale === undefined ? { kind: 'none' } : { kind: 'stale', worktree: stale.worktree as string, clone: stale.project }
 }
 
-async function isLiveOutsideTree($: EngineInterface, home: string, entry: LedgerEntry): Promise<boolean> {
+async function isLiveTree($: EngineInterface, home: string, entry: LedgerEntry, isOutside = true): Promise<boolean> {
   const real = await answerFact($, dirKey(entry.worktree as string))
   const root = await answerFact($, dirKey(rootOf(home, entry.project)))
   if (real === null || root === null || real !== `${root}/${entry.unit}`) return false
-  if ((await rootProblemOf($, home, entry.project)) !== undefined || (await cloneProblemOf($, entry.project)) !== undefined) return false
+  if ((await rootProblemOf($, home, entry.project)) !== undefined || (isOutside && (await cloneProblemOf($, entry.project)) !== undefined)) return false
   const [tree, clone] = [await repoOf($, real, true), await repoOf($, entry.project, true)]
   return tree !== undefined && clone !== undefined && tree.top === real && tree.common === clone.common
+}
+
+const lastPart = (path: string): string => path.replace(/\/+$/, '').split('/').at(-1) ?? ''
+
+async function enteredOf($: EngineInterface, home: string | undefined, read?: LedgerRead): Promise<LedgerEntry | undefined> {
+  if (!home?.startsWith('/')) return undefined
+  const ledger = read ?? (await ledgerRead($, ledgerPathOf(home)))
+  if ('corrupt' in ledger) return undefined
+  const [root, session] = [await $.session.root(), await $.session.id()]
+  const named = ledger.entries.filter(
+    entry => entry.session === session && entry.worktree !== null && lastPart(entry.worktree) === lastPart(root) && !isOutsideForm(entry) && isUnitForm(entry, home, entry.project),
+  )
+  if (named.length === 0) return undefined
+  const real = await answerFact($, dirKey(root))
+  for (const entry of named) {
+    if (real === null || real !== (await answerFact($, dirKey(entry.worktree as string)))) continue
+    if (await isLiveTree($, home, entry, false)) return entry
+  }
+  return undefined
+}
+
+async function projectOf($: EngineInterface): Promise<string> {
+  const entered = await enteredOf($, await $.env.get('HOME')).catch(() => undefined)
+  return entered?.project ?? (await $.session.root())
+}
+
+async function enterVerdict($: EngineInterface, e: Guarded): Promise<{ deny: string } | { advise: string }> {
+  const lane = await $.workbench.callerLane(e.agentId === undefined ? {} : { agentId: e.agentId }).catch((): WorkbenchCallerLane => 'sub-agent')
+  const isPathless = e.name !== undefined || typeof e.path !== 'string' || e.path === ''
+  if (lane === 'main' && isPathless) return { deny: ENTER_WORKTREE_REFUSAL }
+  const home = await $.env.get('HOME')
+  const path = home ? ledgerPathOf(home) : `~/${LEDGER_FILE}`
+  const read: LedgerRead = lane !== 'main' ? { entries: [] } : home ? await ledgerRead($, path) : { corrupt: 'HOME is not set, so the file cannot be named' }
+  const entered = home ? await enteredOf($, home, read) : undefined
+  const facts = { lane, home: home || undefined, project: entered?.project ?? (await $.session.root()), session: await $.session.id(), entered }
+  const plan = enterPlanOf(String(e.path ?? ''), facts, read, path)
+  if ('deny' in plan) return plan
+  const isLive = await isLiveTree($, home as string, plan.entry, false)
+  return isLive ? { advise: enterAdviceOf(plan.entry) } : deadEnterRefusal(plan.entry, rootOf(home as string, plan.entry.project))
 }
 
 // The database guard reads a fact only for a SQL file a client is fed, so an
@@ -2107,7 +2149,7 @@ async function deleteJudgmentOf($: EngineInterface, line: string, read: LedgerRe
 async function mainDeleteCall($: EngineInterface, e: { command: string }, command: LedgerCommand, home: string | undefined, next: (e: never) => Promise<ToolCallResult>): Promise<ToolCallResult> {
   const path = home ? ledgerPathOf(home) : `~/${LEDGER_FILE}`
   const read: LedgerRead = home ? await ledgerRead($, path) : { corrupt: 'HOME is not set, so the file cannot be named' }
-  const [project, cwd, session] = [await $.session.root(), await $.session.cwd(), await $.session.id()]
+  const [project, cwd, session] = [await projectOf($), await $.session.cwd(), await $.session.id()]
   const deletes = await deleteJudgmentOf($, e.command, read, home || undefined, project, cwd, session)
   const facts = { lane: 'main' as const, home: home || undefined, project, cwd, session, now: await $.clock.now(), isPathTaken: false, isRealTree: true, database: undefined, names: {}, rootProblem: undefined, deletes }
   const plan = ledgerPlanOf(command, facts, read, path)
@@ -2120,7 +2162,8 @@ async function ledgerCall($: EngineInterface, e: { command: string; agentId?: st
   if (lane === 'main' && command.kind === 'branch-delete') return mainDeleteCall($, e, command, home, next)
   if (!home) return corruptRefusal(`~/${LEDGER_FILE}`, 'HOME is not set, so the file cannot be named')
   const path = ledgerPathOf(home)
-  const project = await $.session.root()
+  const entered = lane === 'main' ? await enteredOf($, home) : undefined
+  const project = entered?.project ?? (await $.session.root())
   const cwd = await $.session.cwd()
   const isTreeLine = command.kind === 'add' || command.kind === 'remove'
   const owner = isTreeLine ? (placeOf(command.dir, project, cwd) ?? project) : project
@@ -2141,7 +2184,7 @@ async function ledgerCall($: EngineInterface, e: { command: string; agentId?: st
   const cloneProblem = isAdd && isOutside ? await cloneProblemOf($, owner) : undefined
   const startArgs = command.kind === 'add' ? ['rev-parse', '--verify', '-q', `${command.base ?? 'HEAD'}^{commit}`] : []
   const start = !isAdd || cloneProblem !== undefined ? undefined : isOutside ? await quietGitOf($, owner, startArgs).then(out => (out?.exitCode === 0 ? out.stdout.trim() || undefined : undefined)) : await gitOut($, project, startArgs)
-  const facts = { lane, home, project, cwd, session: await $.session.id(), now: await $.clock.now(), isPathTaken, isRealTree, database, names, rootProblem, start, cloneProblem, repoMatch }
+  const facts = { lane, home, project, cwd, session: await $.session.id(), now: await $.clock.now(), isPathTaken, isRealTree, database, names, rootProblem, start, cloneProblem, repoMatch, entered: entered?.worktree ?? undefined }
   const plan = ledgerPlanOf(command, facts, read, path)
   if (plan === 'pass') return next(e as never)
   if ('deny' in plan) return plan
@@ -2213,7 +2256,8 @@ async function teardownReason($: EngineInterface): Promise<string | undefined> {
   if (!home) return undefined
   const read = await ledgerRead($, ledgerPathOf(home))
   if ('corrupt' in read) return undefined
-  const project = await $.session.root()
+  const entered = await enteredOf($, home, read)
+  const project = entered?.project ?? (await $.session.root())
   const names: Record<string, string> = {}
   for (const entry of read.entries.filter(other => other.project === project)) names[entry.unit] = await unitDatabaseOf(project, entry.unit)
   const landed: Landed[] = []
@@ -2221,7 +2265,7 @@ async function teardownReason($: EngineInterface): Promise<string | undefined> {
     const unit = await isLanded($, project, entry)
     if (unit !== undefined) landed.push(unit)
   }
-  return teardownReasonOf(landed)
+  return teardownReasonOf(landed, entered?.worktree ?? undefined)
 }
 
 async function vaultGitOf($: EngineInterface, line: string, parse: WorkbenchShellParse, home: string | undefined): Promise<string | undefined> {
@@ -2383,7 +2427,7 @@ async function guardVerdict($: EngineInterface, e: Guarded, isAttended: boolean)
       return verdict === 'deny' ? { deny: PEER_REFUSAL } : verdict === 'advise' ? { advise: PEER_ADVICE } : undefined
     }
     case 'EnterWorktree':
-      return { deny: ENTER_WORKTREE_REFUSAL }
+      return enterVerdict($, e)
     case 'ExitWorktree':
       return e.action === 'remove' ? { deny: EXIT_WORKTREE_REFUSAL } : undefined
     case 'Agent':

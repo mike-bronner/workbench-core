@@ -126,8 +126,8 @@ export function peerVerdict(input: { to?: unknown; recipient?: unknown }): 'allo
 const provisioning = (action: string, advice: string): string => `Provisioning guard (workbench-core): ${action}. ${advice} ${LEDGER_RULES}`
 
 export const ENTER_WORKTREE_REFUSAL = provisioning(
-  'EnterWorktree creates a git worktree or moves this session into one, outside the provisioning ledger',
-  'Do not call EnterWorktree. Make the worktree with git worktree add as below.',
+  'EnterWorktree without a path creates a git worktree outside the provisioning ledger',
+  'Do not call EnterWorktree to create a worktree. Make it with git worktree add as below, then call EnterWorktree with path set to the absolute path the add recorded.',
 )
 export const EXIT_WORKTREE_REFUSAL = provisioning(
   'ExitWorktree with action "remove" deletes this session\'s worktree and its branch, outside the provisioning ledger',

@@ -1069,7 +1069,7 @@ describe('AC2: the guard texts say a session tears down its own units once they 
     expect(provisioningRefusal('git worktree prune')).toContain(rule)
     const answer = await bash($, b, ADD)
     expect(answer.context.join('\n')).toContain(
-      `Once the unit has landed, tear it down yourself, without asking Mike: git -C /repo worktree remove ${TREE}, then git -C /repo branch -D unit/a, then psql -c 'DROP DATABASE "${DB}"' with the create's -h, -p and -U, if you created it.`,
+      `Once the unit has landed, tear it down yourself, without asking Mike. If the session switched into it, call ExitWorktree with action "keep" first. Then run git -C /repo worktree remove ${TREE}, then git -C /repo branch -D unit/a, then psql -c 'DROP DATABASE "${DB}"' with the create's -h, -p and -U, if you created it.`,
     )
   })
 

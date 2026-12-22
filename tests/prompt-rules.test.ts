@@ -489,6 +489,14 @@ describe('the working rules on tearing down provisioned units', () => {
     expect(teardown).toContain('For a unit of another clone, run the same two lines with `git -C <clone folder>`, and the guard checks the branch delete itself.')
   })
 
+  test('the row says when the main session switches into a unit worktree, and the teardown exits that worktree first', () => {
+    const row = RULES.split('\n').find(line => line.startsWith('| Provisioning guard |')) ?? ''
+    expect(row).toContain("The main session may switch into a unit worktree of its own project that it recorded, with `EnterWorktree` and that worktree's absolute path, for a feature or a pull request it works on itself, not for a parallel unit or a review worktree.")
+    expect(row).toContain('The guards still treat the project it started in as its project.')
+    const teardown = RULES.split('\n').find(line => line.startsWith('- Tear down every unit')) ?? ''
+    expect(teardown).toContain("If the session switched into the unit's worktree with `EnterWorktree`, first call `ExitWorktree` with action `keep`. Run `git -C <project folder> worktree remove <path>`")
+  })
+
   test('the units other sessions recorded are left for Mike, and the leftover report keeps its words', () => {
     expect(RULES).toContain('- Units that other sessions recorded are left for Mike. Remove none of them, and report them to Mike as the leftover list says.')
     const entry: LedgerEntry = { project: '/p', session: 's', createdAt: 0, unit: 'u', worktree: '/w', branch: 'b', database: 'd', connection: '', isDatabaseCreated: false }

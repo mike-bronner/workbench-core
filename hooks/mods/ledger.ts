@@ -62,6 +62,7 @@ export type LedgerFacts = {
   cloneProblem?: string | undefined
   repoMatch?: 'same' | 'other' | 'unread'
   deletes?: DeleteJudgment
+  entered?: string | undefined
 }
 
 export const LEDGER_RULES =
@@ -79,6 +80,7 @@ export const LEDGER_RULES =
   'A unit has landed only when its tree is clean and its branch is merged into HEAD, or squash-landed: every file the branch changed matches the tree HEAD has committed, so a squash that waits for its commit has not landed. Never delete a unit branch that has not landed. ' +
   'A review branch never lands. Delete one with git branch -D only when its tree is gone or clean and the branch still points at the commit its add started from, so it holds no commit of its own. ' +
   'The main session deletes a branch with git branch -d or -D, and a sub-agent may not delete a unit branch. For a unit of another clone, the guard checks the delete itself. It finds the repository the delete reaches by its git common folder, however the path is spelled, and judges the newest ledger entry for that branch name in that repository: the unit must be this session\'s, its tree gone or clean, and its branch still at its start. A delete in the session\'s own project is not checked. While the ledger cannot be read, a main-session delete that may reach another repository is refused. ' +
+  'The main session may switch into a unit worktree of its own project that it recorded itself, with EnterWorktree and the exact absolute path the add recorded. That switch is for a feature or a pull request the session works on itself, not for a parallel unit or a review worktree of another clone. The guards still treat the project folder as the session\'s project. Before the session removes that worktree or switches into another, it calls ExitWorktree with action "keep". ' +
   'A sub-agent provisions nothing: it reports the need to its orchestrator. ' +
   'For anything else, stop and ask Mike, who runs the command himself with the ! prefix. ' +
   'Read-only commands still run: git worktree list, psql -c "SELECT ...", mysqladmin status.'
@@ -313,6 +315,8 @@ export function unitOf(path: string, home: string | undefined, project: string):
 
 const SUBAGENT_ADVICE = 'Report the need to your orchestrator instead.'
 
+export const EXIT_FIRST = 'Call ExitWorktree with action "keep" first,'
+
 const without = (entries: readonly LedgerEntry[], match: (entry: LedgerEntry) => boolean): LedgerEntry[] => entries.filter(entry => !match(entry))
 const changing = (entries: readonly LedgerEntry[], match: (entry: LedgerEntry) => boolean, change: Partial<LedgerEntry>): LedgerEntry[] =>
   entries.map(entry => (match(entry) ? { ...entry, ...change } : entry))
@@ -448,7 +452,7 @@ export function ledgerPlanOf(command: LedgerCommand, facts: LedgerFacts, read: L
         failed: current => without(current, isThis),
         advise: isOutside
           ? `Provisioning ledger: recorded the worktree ${worktree} on the branch ${command.branch}, for the clone ${owner}. The main session may dispatch an agent of any type into it, with ${worktree} as the brief's Workdir. Once you are done with it, tear it down yourself, without asking Mike: ${git} worktree remove ${worktree}, then ${git} branch -D ${command.branch}. The guard lets that delete run only while the tree is gone or clean and the branch still points at ${facts.start}, the commit it started from.`
-          : `Provisioning ledger: recorded the worktree ${worktree} on the unit branch ${command.branch}. Its unit test database name is ${facts.database}. Create it with createdb ${facts.database} when the unit needs one. Once the unit has landed, tear it down yourself, without asking Mike: git -C ${facts.project} worktree remove ${worktree}, then git -C ${facts.project} branch -D ${command.branch}, then psql -c 'DROP DATABASE "${facts.database}"' with the create's -h, -p and -U, if you created it.`,
+          : `Provisioning ledger: recorded the worktree ${worktree} on the unit branch ${command.branch}. Its unit test database name is ${facts.database}. Create it with createdb ${facts.database} when the unit needs one. Once the unit has landed, tear it down yourself, without asking Mike. If the session switched into it, call ExitWorktree with action "keep" first. Then run git -C ${facts.project} worktree remove ${worktree}, then git -C ${facts.project} branch -D ${command.branch}, then psql -c 'DROP DATABASE "${facts.database}"' with the create's -h, -p and -U, if you created it.`,
         stale: `git failed, so ${worktree} does not exist, yet its entry stays in the ledger. It holds no tree, so the session-start leftover check drops it after ten minutes`,
       }
     }
@@ -462,6 +466,7 @@ export function ledgerPlanOf(command: LedgerCommand, facts: LedgerFacts, read: L
         : otherSessionRefusal(`the unit worktree ${worktree}`, foreign, cleanupAdviceOf(treeCleanupOf(foreign)))
     }
     if (!facts.isRealTree) return refusal(`the real path of ${command.path} is no longer the unit folder under ${root}: a symbolic link stands in its place or above it`, 'Leave it in place, and report it to Mike.')
+    if (facts.entered !== undefined && facts.entered === worktree) return refusal(`this session is switched into ${worktree}, so removing it would leave the session in a folder that is gone`, `${EXIT_FIRST} which returns the session to ${facts.project}, then run this line again.`)
     return {
       after: current => changing(current, isOwned, { worktree: null }),
       stale: `${command.path} was removed. The entry still names the tree, and the session-start leftover check drops it once nothing of it exists`,
@@ -502,6 +507,53 @@ export function ledgerPlanOf(command: LedgerCommand, facts: LedgerFacts, read: L
     stale: `${command.name} was dropped. The session-start leftover check still lists it, and that line can be ignored`,
   }
 }
+
+export type EnterFacts = { lane: CallerLane; home: string | undefined; project: string; session: string; entered: LedgerEntry | undefined }
+
+export function enterPlanOf(path: string, facts: EnterFacts, read: LedgerRead, ledgerPath: string): { deny: string } | { entry: LedgerEntry } {
+  if (facts.lane !== 'main') return refusal('a sub-agent may not switch into a worktree', 'Work in the Workdir your brief names, with absolute paths, and report a need to switch to your orchestrator.')
+  if ('corrupt' in read) {
+    return refusal(
+      `the provisioning ledger at ${ledgerPath} cannot be read (${read.corrupt}), so this guard cannot tell whether this session recorded ${path}`,
+      'Stay where you are and work there with absolute paths. Report the ledger to Mike, who repairs or moves the file.',
+    )
+  }
+  if (facts.entered !== undefined) {
+    return refusal(`this session is already switched into ${facts.entered.worktree}`, `${EXIT_FIRST} which returns the session to ${facts.entered.project}, then call EnterWorktree again.`)
+  }
+  const worktree = normalPathOf(path)
+  if (worktree === undefined) return refusal(`EnterWorktree names ${path}, which is not an absolute path free of ., .., ~, a glob and a variable`, 'Call it again with the exact absolute path the worktree add recorded.')
+  const recorded = read.entries.filter(entry => entry.worktree === worktree && isUnitForm(entry, facts.home, entry.project))
+  const own = recorded.find(entry => entry.session === facts.session && entry.project === facts.project && !isOutsideForm(entry))
+  if (own !== undefined) return { entry: own }
+  const clone = recorded.find(entry => entry.project !== facts.project || isOutsideForm(entry))
+  if (clone !== undefined) {
+    return refusal(
+      `${worktree} is a worktree of ${clone.project}, not a unit of this project ${facts.project}, and a session does not switch into a worktree of another clone`,
+      `Stay in ${facts.project}, and dispatch an agent with ${worktree} as the brief's Workdir.`,
+    )
+  }
+  const [foreign] = recorded
+  if (foreign !== undefined) {
+    return refusal(
+      `${worktree} belongs to a unit that session ${foreign.session} recorded in the provisioning ledger, not this session, and a session switches only into the worktrees it recorded itself`,
+      'Stay where you are. Report it to Mike if you need that worktree.',
+    )
+  }
+  return refusal(
+    `the provisioning ledger holds no unit worktree ${worktree} for this project, so it was not made through the ledger`,
+    `Make the worktree with git -C ${facts.project} worktree add -b <branch> <path> as below, then call EnterWorktree with that path. Work in a worktree made by hand with absolute paths, without switching into it.`,
+  )
+}
+
+export const deadEnterRefusal = (entry: LedgerEntry, root: string): { deny: string } =>
+  refusal(
+    `${entry.worktree} is not a live worktree of ${entry.project}: it is gone, its real path is not the unit folder under ${root}, or git does not read it as a worktree of that repository`,
+    `Stay in ${entry.project}. If the tree should be there, report it to Mike.`,
+  )
+
+export const enterAdviceOf = (entry: LedgerEntry): string =>
+  `Provisioning ledger: this session switched into ${entry.worktree}, the unit ${entry.unit} of ${entry.project}. The guards still treat ${entry.project} as this session's project. ${EXIT_FIRST} before you switch into another worktree or remove this one, then remove it with git -C ${entry.project} worktree remove ${entry.worktree}.`
 
 export const unitBranchesOf = (read: LedgerRead, project: string): string[] | undefined =>
   'corrupt' in read ? undefined : read.entries.filter(entry => entry.project === project).map(entry => entry.branch.toLowerCase())
@@ -553,12 +605,13 @@ export const ownUnitsOf = (entries: readonly LedgerEntry[], home: string | undef
 
 export type Landed = { entry: LedgerEntry; hasTree: boolean }
 
-export function teardownReasonOf(landed: readonly Landed[]): string | undefined {
+export function teardownReasonOf(landed: readonly Landed[], entered?: string): string | undefined {
   if (landed.length === 0) return undefined
   const lines = landed.map(({ entry, hasTree }) => {
     const parts = [hasTree ? `worktree ${entry.worktree}` : '', `branch ${entry.branch}`, entry.isDatabaseCreated ? `database ${entry.database}` : ''].filter(Boolean)
     const cleanups = [hasTree ? treeLineOf(entry) : '', branchLineOf(entry), entry.isDatabaseCreated ? databaseLineOf(entry) : ''].filter(Boolean)
-    return [`- ${parts.join(', ')} (unit ${entry.unit}). Run:`, ...cleanups.map(line => `  - \`${line}\``)].join('\n')
+    const exit = hasTree && entry.worktree === entered ? ` This session is switched into that worktree: ${EXIT_FIRST} which returns it to ${entry.project}.` : ''
+    return [`- ${parts.join(', ')} (unit ${entry.unit}).${exit} Run:`, ...cleanups.map(line => `  - \`${line}\``)].join('\n')
   })
   return [
     'Provisioning ledger (workbench-core): this session recorded these units, and each one has landed. Each branch is merged into HEAD or squash-landed, with every file it changed matching the tree HEAD has committed, and each tree holds no change. Delete each branch with git branch -D, because git branch -d refuses a squash-landed branch.',

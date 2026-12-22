@@ -71,7 +71,6 @@ export const LEDGER_RULES =
   "The accepted lines, each alone, run in the project folder or with git -C <project folder>: `git worktree add -b <branch> <path> [<base>]`, `git worktree remove <path>`, " +
   "`createdb <name>` or `psql -c 'CREATE DATABASE \"<name>\"'`, and `psql -c 'DROP DATABASE \"<name>\"'`. " +
   'A database line may also carry -h, -p, -U and -w, and psql -d. A drop must carry the same -h, -p and -U as the create. ' +
-  `A worktree line may also carry exactly -c ${HOOKS_OFF} beside its -C, once, in either order, so no hook the repository ships runs. ` +
   'Create the worktree first: its unit database name is reserved with it. ' +
   'The main session may also add and remove a unit of another local clone, with git -C <absolute clone path> on both lines. The path must be the main checkout of a repository other than the session\'s project, not a linked worktree or a subfolder, and <project> is then the name of that clone\'s folder. A submodule or a clone with a separate git folder counts when the path is its main checkout. ' +
   'The guard reserves no test database for a unit of another clone. ' +
@@ -178,17 +177,9 @@ const plainStatementOf = (parse: ShellParse): Statement | undefined => {
 
 const isOperand = (word: string | undefined): word is string => word !== undefined && word !== '' && !word.startsWith('-')
 
-function gitDirOf(s: Statement): string | undefined | null {
-  const globals = s.args.slice(0, Math.max(s.subcommandAt, 0))
-  const options = globals.filter((_, at) => at % 2 === 0)
-  const isOwn = (option: string, at: number): boolean => option === '-C' || (option === '-c' && globals[at * 2 + 1] === HOOKS_OFF)
-  if (s.subcommandAt < 0 || globals.length % 2 !== 0 || new Set(options).size !== options.length || !options.every(isOwn)) return null
-  return globals[options.indexOf('-C') * 2 + 1]
-}
-
 function gitCommandOf(s: Statement): LedgerCommand | undefined {
   const { args, subcommandAt } = s
-  const dir = gitDirOf(s)
+  const dir = subcommandAt === 2 && args[0] === '-C' ? args[1] : subcommandAt === 0 ? undefined : null
   if (dir === null) return undefined
   const [sub, ...rest] = args.slice(subcommandAt)
   if (sub === 'worktree' && rest[0] === 'add' && rest[1] === '-b' && (rest.length === 4 || rest.length === 5) && rest.slice(2).every(isOperand)) {
@@ -332,8 +323,7 @@ export const isUnitForm = (entry: LedgerEntry, home: string | undefined, project
 
 export const isOutsideForm = (entry: LedgerEntry): boolean => entry.database === ''
 
-const gitLineOf = (project: string, isOutside: boolean): string => `git -C ${project}${isOutside ? ` -c ${HOOKS_OFF}` : ''}`
-const gitAtOf = (entry: LedgerEntry): string => gitLineOf(entry.project, isOutsideForm(entry))
+const gitAtOf = (entry: LedgerEntry): string => `git -C ${entry.project}`
 const treeLineOf = (entry: LedgerEntry): string => `${gitAtOf(entry)} worktree remove ${entry.worktree}`
 const branchLineOf = (entry: LedgerEntry): string => `${gitAtOf(entry)} branch -D ${entry.branch}`
 const databaseLineOf = (entry: LedgerEntry): string => ['psql', entry.connection, `-c 'DROP DATABASE "${entry.database}"'`].filter(Boolean).join(' ')
@@ -420,7 +410,7 @@ export function ledgerPlanOf(command: LedgerCommand, facts: LedgerFacts, read: L
       )
     }
     if (isOutside && command.kind === 'add' && facts.cloneProblem !== undefined) {
-      return refusal(facts.cloneProblem, 'Name the main checkout of the clone with git -C: the top folder that git worktree list shows first for it.')
+      return refusal(facts.cloneProblem, 'Name the main checkout of the clone with git -C: the folder the repository is checked out into, where git rev-parse --show-toplevel prints that same folder and --absolute-git-dir equals --git-common-dir. Do not take the path from git worktree list: for a submodule or a clone with a separate git folder, its first line shows the git folder, not the checkout.')
     }
     if (facts.rootProblem !== undefined) return refusal(facts.rootProblem, 'Point the root link at one of those roots, or ask Mike.')
     if (command.kind === 'add') {
@@ -451,7 +441,7 @@ export function ledgerPlanOf(command: LedgerCommand, facts: LedgerFacts, read: L
         ...(facts.start === undefined ? {} : { start: facts.start }),
       }
       const isThis = (other: LedgerEntry): boolean => other.worktree === worktree && other.session === facts.session && other.createdAt === facts.now
-      const git = gitLineOf(owner, isOutside)
+      const git = `git -C ${owner}`
       return {
         before: current => [...current, entry],
         failed: current => without(current, isThis),

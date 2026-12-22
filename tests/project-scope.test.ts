@@ -240,7 +240,7 @@ const CLONE = '/src/other'
 const OUT_ROOT = `${HOME}/Developer/worktrees/other`
 const TREE = `${OUT_ROOT}/pr-1`
 const THIRD = `${HOME}/Developer/worktrees/third/pr-1`
-const ADD_FORM = `git -C <absolute clone path> -c ${HOOKS_OFF} worktree add -b <branch> ~/Developer/worktrees/<clone folder name>/<unit> [<base>]`
+const ADD_FORM = `git -C <absolute clone path> worktree add -b <branch> ~/Developer/worktrees/<clone folder name>/<unit> [<base>]`
 const NONE = 'No worktree that this session recorded in the provisioning ledger holds it.'
 
 const OUT_REPOS: Record<string, Repo | undefined> = {
@@ -322,6 +322,7 @@ describe("a worktree of another clone that this session's ledger entry records",
       expectOutside(deny, workdir)
       expect(deny).toContain(NONE)
       expect(deny).toContain(ADD_FORM)
+      expect(deny).not.toContain('hooksPath')
     }
   })
 

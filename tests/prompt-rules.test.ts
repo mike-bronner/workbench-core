@@ -483,10 +483,10 @@ describe('the working rules on tearing down provisioned units', () => {
   test('a review unit and a unit of another clone are torn down with their own checks, and the row names the other clone', () => {
     const row = RULES.split('\n').find(line => line.startsWith('| Provisioning guard |')) ?? ''
     expect(row).toContain("The main session may also create a worktree from another local clone, with `git -C <absolute path of the clone's main checkout>`, under `~/Developer/worktrees/<that clone's folder name>/<unit>`, with no test database.")
-    expect(row).toContain('A worktree line may carry exactly `-c core.hooksPath=/dev/null`.')
+    expect(RULES).not.toContain('hooksPath')
     const teardown = RULES.split('\n').find(line => line.startsWith('- Tear down every unit')) ?? ''
     expect(teardown).toContain('A review branch never lands, so also tear down a review unit once its tree is clean and its branch still points at the commit its add started from, with no commit of its own.')
-    expect(teardown).toContain('For a unit of another clone, run the same two lines with `git -C <clone folder> -c core.hooksPath=/dev/null`, and the guard checks the branch delete itself.')
+    expect(teardown).toContain('For a unit of another clone, run the same two lines with `git -C <clone folder>`, and the guard checks the branch delete itself.')
   })
 
   test('the units other sessions recorded are left for Mike, and the leftover report keeps its words', () => {
@@ -612,7 +612,7 @@ describe('the working rules on commits and code comments', () => {
   })
 
   test('each git action is called by its own name: a history rewrite writes or replaces commits, a branch reset moves a branch, and a fetch into its own remote-tracking refs runs free', () => {
-    expect(RULES).toContain('history rewrite (cherry-pick, revert, am, rebase, filter-branch, replace or `commit --amend`), branch reset (`git branch -f`, `-m` or `-c`, `update-ref`, a reset that moves a branch, a fetch or push into a local branch, or `git fetch --stdin`), remote-tracking ref update (a fetch with `--refmap`, an option other than a plain flag such as `--prune` beside a refspec, a git option before `fetch` but one `-C` and one `-c core.hooksPath=/dev/null`, an assignment or a wrapper such as `env` in front of it, a `git config` or `git remote` write or an `export` on its line, or a refspec that maps a branch onto another name under `refs/remotes/`)')
+    expect(RULES).toContain('history rewrite (cherry-pick, revert, am, rebase, filter-branch, replace or `commit --amend`), branch reset (`git branch -f`, `-m` or `-c`, `update-ref`, a reset that moves a branch, a fetch or push into a local branch, or `git fetch --stdin`), remote-tracking ref update (a fetch with `--refmap`, an option other than a plain flag such as `--prune` beside a refspec, a git option before `fetch` but `-C`, an assignment or a wrapper such as `env` in front of it, a `git config` or `git remote` write or an `export` on its line, or a refspec that maps a branch onto another name under `refs/remotes/`)')
     expect(RULES).toContain('Call each action by its own name, and say "history rewrite" only for one that writes or replaces commits. For a branch reset, say that it replaces no commit, and say whether the old tip stays reachable from another ref.')
     expect(RULES).toContain('A plain `git fetch`, `git fetch --all` or `git fetch <remote>`, and a fetch with only plain flags that maps each branch onto its own remote-tracking ref, such as `git fetch origin x:refs/remotes/origin/x`, change no local branch and no commit, so they run with no question on a line of their own. Beside a merge or pull, a fetch with any option or refspec makes that merge or pull no catch-up.')
     expect(RULES).toContain('A sub-agent, a `-p` run and a scheduled tick never rewrite history, reset a branch or run such a remote-tracking ref update.')

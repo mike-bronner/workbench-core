@@ -1325,7 +1325,7 @@ const CLONE = '/src/other'
 const OUT_ROOT = `${HOME}/Developer/worktrees/other`
 const OUT_TREE = `${OUT_ROOT}/pr-1`
 const QUIET = 'core.hooksPath=/dev/null'
-const OUT_GIT = `git -C ${CLONE} -c ${QUIET}`
+const OUT_GIT = `git -C ${CLONE}`
 const OUT_ADD = `${OUT_GIT} worktree add -b review/1 ${OUT_TREE} abc123`
 const OUT_REMOVE = `${OUT_GIT} worktree remove ${OUT_TREE}`
 const OUT_DELETE = `${OUT_GIT} branch -D review/1`
@@ -1381,7 +1381,7 @@ const review = (overrides: Partial<LedgerEntry> = {}): LedgerEntry =>
   entry({ project: CLONE, session: SID, unit: 'pr-1', worktree: OUT_TREE, branch: 'review/1', database: '', start: 'c9', ...overrides })
 
 describe('a unit of another local clone: the add', () => {
-  for (const line of [OUT_ADD, `git -c ${QUIET} -C ${CLONE} worktree add -b review/1 ${OUT_TREE} abc123`, `git -C ${CLONE}/ worktree add -b review/1 ${OUT_TREE}/ abc123`]) {
+  for (const line of [OUT_ADD, `git -C ${CLONE}/ worktree add -b review/1 ${OUT_TREE}/ abc123`]) {
     test(`the main lane runs ${JSON.stringify(line)}, and the ledger records the clone, the branch and the start, with no database`, async ($, on) => {
       const b = await outside($, on)
       const answer = await bash($, b, line)
@@ -1393,13 +1393,13 @@ describe('a unit of another local clone: the add', () => {
       expect(note).toContain(`recorded the worktree ${OUT_TREE} on the branch review/1, for the clone ${CLONE}.`)
       expect(note).toContain(`The main session may dispatch an agent of any type into it, with ${OUT_TREE} as the brief's Workdir.`)
       expect(note).toContain(`${OUT_GIT} worktree remove ${OUT_TREE}, then ${OUT_GIT} branch -D review/1.`)
-      expect(note).not.toMatch(/createdb|database/i)
+      expect(note).not.toMatch(/createdb|database|hooksPath/i)
     })
   }
 
-  test('an add with no hooks option is accepted too, and the guard still reads the clone with hooks off', async ($, on) => {
+  test('the guard reads the clone with hooks off before an add of it runs', async ($, on) => {
     const b = await outside($, on)
-    expect((await bash($, b, `git -C ${CLONE} worktree add -b review/1 ${OUT_TREE} abc123`)).reached).toBe(true)
+    expect((await bash($, b, OUT_ADD)).reached).toBe(true)
     expect(b.quiet.map(argv => `${argv[2]} ${argv.slice(5).join(' ')}`)).toEqual([`${CLONE} ${REPO_READ}`, `/repo ${REPO_READ}`, `${CLONE} ${CHECKOUT_READ}`, `${CLONE} rev-parse --verify -q abc123^{commit}`])
   })
 
@@ -1523,7 +1523,7 @@ describe('two clones that share a folder name share a worktree root, and never s
 })
 
 describe('a unit of another local clone: the removal', () => {
-  for (const line of [OUT_REMOVE, `git -C ${CLONE} worktree remove ${OUT_TREE}`, `git -c ${QUIET} -C ${CLONE} worktree remove ${OUT_TREE}/`]) {
+  for (const line of [OUT_REMOVE, `git -C ${CLONE} worktree remove ${OUT_TREE}/`]) {
     test(`the main lane runs ${JSON.stringify(line)} for its own unit, and the ledger notes it`, async ($, on) => {
       const b = await outside($, on)
       seed(b, [review()])
@@ -1532,13 +1532,14 @@ describe('a unit of another local clone: the removal', () => {
     })
   }
 
-  test("another session's unit is refused, names that session, and gives Mike's line with hooks off", async ($, on) => {
+  test("another session's unit is refused, names that session, and gives Mike's line without the hooks option", async ($, on) => {
     const b = await outside($, on)
     seed(b, [review({ session: 'old-session' })])
     const answer = await bash($, b, OUT_REMOVE)
     expectRefused(answer)
     expect(answer.deny).toContain('belongs to a unit that session old-session recorded in the provisioning ledger, not this session')
     expect(answer.deny).toContain(`Report it to Mike, who cleans it up himself with the ! prefix: ! ${OUT_REMOVE}`)
+    expect(answer.deny).not.toContain('hooksPath')
     expect(entries(b)).toEqual([review({ session: 'old-session' })])
   })
 
@@ -1646,7 +1647,9 @@ describe('a submodule and a clone with a separate git folder count as local clon
       const answer = await bash($, b, `git -C ${linked} worktree add -b review/1 ${HOME}/Developer/worktrees/${linked.slice(linked.lastIndexOf('/') + 1)}/pr-1 abc123`)
       expectRefused(answer)
       expect(answer.deny).toContain(`${linked} is a linked worktree of the repository at ${git}, not the main checkout of a clone`)
-      expect(answer.deny).toContain('Name the main checkout of the clone with git -C: the top folder that git worktree list shows first for it.')
+      expect(answer.deny).toContain('Name the main checkout of the clone with git -C: the folder the repository is checked out into, where git rev-parse --show-toplevel prints that same folder and --absolute-git-dir equals --git-common-dir.')
+      expect(answer.deny).toContain('Do not take the path from git worktree list: for a submodule or a clone with a separate git folder, its first line shows the git folder, not the checkout.')
+      expect(answer.deny).not.toContain('shows first for it')
       expect(answer.deny).not.toContain('own .git')
       expect(b.files.has(LEDGER)).toBe(false)
     })
@@ -1654,7 +1657,7 @@ describe('a submodule and a clone with a separate git folder count as local clon
 })
 
 describe('a unit of another local clone: the branch delete', () => {
-  for (const line of [OUT_DELETE, `git -C ${CLONE} branch -D review/1`, `git -C ${CLONE} branch -d review/1`, `git -c ${QUIET} -C ${CLONE} branch --delete review/1`]) {
+  for (const line of [OUT_DELETE, `git -C ${CLONE} -c ${QUIET} branch -D review/1`, `git -C ${CLONE} branch -d review/1`, `git -c ${QUIET} -C ${CLONE} branch --delete review/1`]) {
     test(`${JSON.stringify(line)} runs for this session's unit whose tree is gone and whose branch is still at its start`, async ($, on) => {
       const b = await outside($, on)
       seed(b, [review({ worktree: null })])
@@ -1925,42 +1928,29 @@ describe('a branch delete is judged by the repository it reaches and by the entr
   })
 })
 
-describe('exactly -c core.hooksPath=/dev/null is accepted on a worktree line, and nothing else', () => {
-  for (const line of [`git -c ${QUIET} worktree add -b unit/a ${TREE}`, `git -C /repo -c ${QUIET} worktree add -b unit/a ${TREE}`, `git -c ${QUIET} -C /repo worktree add -b unit/a ${TREE}`]) {
-    test(`a project add ${JSON.stringify(line)} is recorded as the same add without it`, async ($, on) => {
-      const b = await attended($, on)
-      expect((await bash($, b, line)).reached).toBe(true)
-      expect(entries(b).map(e => [e.project, e.worktree, e.database])).toEqual([['/repo', TREE, DB]])
-      expect((await bash($, b, `git -c ${QUIET} -C /repo worktree remove ${TREE}`)).reached).toBe(true)
-      expect(entries(b).map(e => e.worktree)).toEqual([null])
-    })
-  }
-
-  for (const options of [
-    '-c core.hooksPath=/x',
-    '-c core.hookspath=/dev/null',
-    '-ccore.hooksPath=/dev/null',
-    `-c ${QUIET} -c ${QUIET}`,
-    `-c ${QUIET} -c user.name=x`,
-    '-c user.name=x',
-    '--config-env core.hooksPath=X',
-    `-C /repo -C /repo`,
-    `--git-dir=/repo/.git`,
-  ]) {
-    test(`a worktree add and remove with ${JSON.stringify(options)} are refused by the provisioning guard`, async ($, on) => {
+describe('a worktree line takes no -c, core.hooksPath=/dev/null included', () => {
+  for (const options of [`-c ${QUIET}`, `-c user.name=x`, `-C /repo -C /repo`, `--git-dir=/repo/.git`]) {
+    test(`a worktree add and remove with ${JSON.stringify(options)} are refused by the provisioning guard, which names the accepted lines`, async ($, on) => {
       const b = await outside($, on)
       seed(b, [entry({ session: SID }), review()])
-      for (const line of [`git ${options} worktree add -b unit/b ${ROOT}/unit-b`, `git ${options} worktree remove ${TREE}`, `git -C ${CLONE} ${options} worktree remove ${OUT_TREE}`]) {
+      for (const line of [
+        `git ${options} worktree add -b unit/b ${ROOT}/unit-b`,
+        `git -C ${CLONE} ${options} worktree add -b review/2 ${OUT_ROOT}/pr-2 abc123`,
+        `git ${options} worktree remove ${TREE}`,
+        `git -C ${CLONE} ${options} worktree remove ${OUT_TREE}`,
+      ]) {
         const answer = await bash($, b, line)
         expect([line, answer.reached]).toEqual([line, false])
         expect(answer.deny).toContain('Provisioning guard (workbench-core)')
+        expect(answer.deny).toContain('Only the accepted lines below provision, each alone on its line, with no wrapper.')
+        expect(answer.deny).toContain('The main session may also add and remove a unit of another local clone, with git -C <absolute clone path> on both lines.')
       }
       expect(entries(b)).toEqual([entry({ session: SID }), review()])
     })
   }
 
-  test('the rules name the option, the other clone and the review branch delete', () => {
-    expect(LEDGER_RULES).toContain(`A worktree line may also carry exactly -c ${QUIET} beside its -C, once, in either order, so no hook the repository ships runs.`)
+  test('the rules name no hooks option, and name the other clone and the review branch delete', () => {
+    expect(LEDGER_RULES).not.toContain('hooksPath')
     expect(LEDGER_RULES).toContain('The main session may also add and remove a unit of another local clone, with git -C <absolute clone path> on both lines.')
     expect(LEDGER_RULES).toContain('The guard reserves no test database for a unit of another clone.')
     expect(LEDGER_RULES).toContain('A review branch never lands. Delete one with git branch -D only when its tree is gone or clean and the branch still points at the commit its add started from, so it holds no commit of its own.')
@@ -1981,7 +1971,8 @@ describe('the reports leave the units of another clone to their own rules', () =
     const result = await $.classic.SessionStart({ source: 'startup', session_id: SID, transcript_path: '/t.jsonl', cwd: '/repo' } as never)
     const context = (result.additionalContext ?? []).join('\n')
     expect(context).toContain(`  - \`! ${OUT_GIT} branch -D review/1\``)
-    expect(context).toContain('  - `! git -C /src/moved -c core.hooksPath=/dev/null branch -d review/2`')
+    expect(context).toContain('  - `! git -C /src/moved branch -d review/2`')
+    expect(context).not.toContain('hooksPath')
     expect(context).toContain('  - `! git -C /repo branch -D unit/a`')
     expect(quiet.map(argv => argv[2])).toEqual([CLONE, '/src/moved'])
   })

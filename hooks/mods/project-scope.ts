@@ -1,5 +1,3 @@
-import { HOOKS_OFF } from './ledger'
-
 const WS = ' \\t\\r\\v\\f'
 const WORKDIR = new RegExp(`^[${WS}]*Workdir:(.*)$`, 'i')
 const PATH = /(?:^|[\s`'"(<[,])(~?\/[^\s`'"()<>[\],;]*|~(?=$|[\s`'")>\],;]))/g
@@ -38,7 +36,7 @@ const HAND_OFF =
 
 export type LedgerHold = { kind: 'none' } | { kind: 'unreadable' } | { kind: 'other'; session: string; worktree: string } | { kind: 'stale'; worktree: string; clone: string }
 
-const ADD_FORM = `git -C <absolute clone path> -c ${HOOKS_OFF} worktree add -b <branch> ~/Developer/worktrees/<clone folder name>/<unit> [<base>]`
+const ADD_FORM = `git -C <absolute clone path> worktree add -b <branch> ~/Developer/worktrees/<clone folder name>/<unit> [<base>]`
 
 const ADD_ADVICE = `To work in another local clone, such as for a review, add a worktree of it with ${ADD_FORM}, and name that worktree as the Workdir.`
 

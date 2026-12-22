@@ -97,8 +97,7 @@ export const TRACKING_REFUSAL =
   'and no local branch and no commit, but it can point a remote-tracking ref such as ' +
   'origin/main at another branch. These routes count: git update-ref on a ref under ' +
   'refs/remotes/. A fetch with --refmap, or with an option other than a plain flag such as ' +
-  '--prune, beside a refspec. A fetch with a git option before fetch but one -C and one ' +
-  '-c core.hooksPath=/dev/null, or with an ' +
+  '--prune, beside a refspec. A fetch with a git option before fetch but -C, or with an ' +
   'assignment such as HOME= or a wrapper such as env in front of it. A fetch on a line that ' +
   'also runs a git config write, a git remote add, set-url or rename, an export or a bare ' +
   'assignment. A fetch with a refspec that maps a branch onto another name under refs/remotes/. ' +
@@ -788,7 +787,7 @@ const isTrackingFetch = (st: ShellStatement): boolean => {
   const rest = restOf(st)
   const [remote = '', ...words] = positionalsOf(rest, new Set())
   return (
-    readsOwnFetchConfig(st) &&
+    readsOwnConfig(st) &&
     rest.every(arg => !arg.startsWith('-') || PLAIN_FETCH_FLAGS.has(arg)) &&
     REMOTE_NAME.test(remote) &&
     words.every(word => !word.includes(':') || isOwnTracking(remote, word))
@@ -832,7 +831,7 @@ const isRewrite = (st: ShellStatement, sub: string | undefined, isConfigChanged 
   const rest = restOf(st)
   if (sub === 'reset') return movesBranch(rest)
   if (sub === 'commit') return rest.some(arg => /^--am/.test(arg))
-  if (sub === 'fetch') return isConfigChanged || !readsOwnFetchConfig(st) || (writesHead(st, sub) && !isTrackingFetch(st))
+  if (sub === 'fetch') return isConfigChanged || !readsOwnConfig(st) || (writesHead(st, sub) && !isTrackingFetch(st))
   if (sub === 'replace' || sub === 'push') return writesHead(st, sub)
   if (sub === 'branch') return rest.some(isBranchWrite)
   return REWRITES.has(sub) && !rest.some(arg => REWRITE_STOPS.has(arg))
@@ -1232,16 +1231,10 @@ const rebaseFlagOf = (options: readonly string[]): 'on' | 'off' | undefined =>
     return /^-[^-sXjoS]*r/.test(arg) ? 'on' : mode
   }, undefined)
 
-const HOOKS_OFF = 'core.hooksPath=/dev/null'
-
-const readsOwnConfig = (st: ShellStatement, mayTurnHooksOff = false): boolean => {
+const readsOwnConfig = (st: ShellStatement): boolean => {
   const globals = st.args.slice(0, Math.max(st.subcommandAt, 0))
-  const options = globals.filter((_, at) => at % 2 === 0)
-  const isOwn = (option: string, at: number): boolean => option === '-C' || (mayTurnHooksOff && option === '-c' && globals[at * 2 + 1] === HOOKS_OFF)
-  return st.assignments.length === 0 && st.wrappers.length === 0 && globals.length % 2 === 0 && new Set(options).size === options.length && options.every(isOwn)
+  return st.assignments.length === 0 && st.wrappers.length === 0 && (globals.length === 0 || (globals.length === 2 && globals[0] === '-C'))
 }
-
-const readsOwnFetchConfig = (st: ShellStatement): boolean => readsOwnConfig(st, true)
 
 export function pullRebasesOf(line: string): PullRebase[] {
   const parse = parseShell(line)

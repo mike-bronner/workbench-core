@@ -183,7 +183,7 @@ const GIT_VALUE_OPTS: ReadonlySet<string> = new Set(['-C', '-c', '--git-dir', '-
 const GIT_OPAQUE_OPTS: ReadonlySet<string> = new Set(['--git-dir', '--work-tree'])
 // Variables that move the repository or point git at config this guard does
 // not read, which can set an alias or core.worktree.
-const GIT_ENV_MOVES: ReadonlySet<string> = new Set([
+export const GIT_ENV_MOVES: ReadonlySet<string> = new Set([
   'GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'HOME',
   'XDG_CONFIG_HOME',
 ])
@@ -251,7 +251,7 @@ function gitParts(args: readonly string[]): GitParts {
 const join = (base: string, path: string): string => (path.startsWith('/') ? path : `${base.replace(/\/+$/, '')}/${path}`)
 
 // The folder git starts in, or why it is unknown.
-function gitDirectory(args: readonly string[], cwd: string | undefined): { dir: string } | { why: string } {
+export function gitDirectory(args: readonly string[], cwd: string | undefined): { dir: string } | { why: string } {
   const { chdirs, isOpaque } = gitParts(args)
   if (isOpaque) {
     return {

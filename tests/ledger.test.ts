@@ -533,8 +533,8 @@ describe('AC6: a ledger that does not read refuses creation and removal, and say
     })
   }
 
-  test('a ledger that does not read leaves a main-lane branch delete alone, and refuses a sub-agent one', async ($, on) => {
-    const b = await attended($, on)
+  test('a ledger that does not read leaves a main-lane branch delete in the project alone, and refuses a sub-agent one', async ($, on) => {
+    const b = await outside($, on)
     b.files.set(LEDGER, '{ not json')
     expect((await bash($, b, 'git branch -d unit/a')).reached).toBe(true)
     expectRefused(await bash($, b, 'git branch -d unit/a', { agentId: SUB }))
@@ -1330,20 +1330,38 @@ const OUT_ADD = `${OUT_GIT} worktree add -b review/1 ${OUT_TREE} abc123`
 const OUT_REMOVE = `${OUT_GIT} worktree remove ${OUT_TREE}`
 const OUT_DELETE = `${OUT_GIT} branch -D review/1`
 const CHECKOUT_READ = 'rev-parse --path-format=absolute --show-toplevel --absolute-git-dir --git-common-dir'
+const REPO_READ = 'rev-parse --path-format=absolute --show-toplevel --git-common-dir'
 
-type Clone = { top?: string; gitDir?: string; common?: string; base?: string | null; tip?: string | null; status?: string | null }
+type Clone = { top?: string; gitDir?: string; common?: string; base?: string | null; tip?: string | null; tips?: Record<string, string>; status?: string | null }
 type Outside = World & { clones: Record<string, Clone>; quiet: string[][] }
+
+const commonOf = (clones: Record<string, Clone>, dir: string): string | undefined => {
+  const clone = dir === '/repo' ? (clones[dir] ?? {}) : clones[dir]
+  return clone === undefined ? undefined : (clone.common ?? `${dir}/.git`)
+}
 
 function outsideGit(clones: Record<string, Clone>, quiet: string[][]): Run {
   return argv => {
+    if (argv[0] === 'bash' && (argv[1] ?? '').endsWith('/scope-facts.sh') && argv[2] === 'dir') {
+      const path = argv[3] as string
+      const isCommon = Object.keys({ '/repo': {}, ...clones }).some(dir => commonOf(clones, dir) === path)
+      return isCommon ? { exitCode: 0, stdout: `${path}\n` } : undefined
+    }
     if (argv[0] !== 'git' || argv[1] !== '-C' || argv[3] !== '-c' || argv[4] !== QUIET) return undefined
     quiet.push([...argv])
     const dir = argv[2] as string
     const verb = argv.slice(5).join(' ')
     const clone = clones[dir]
     if (verb === CHECKOUT_READ) return clone === undefined ? { exitCode: 128, stdout: '' } : { exitCode: 0, stdout: `${clone.top ?? dir}\n${clone.gitDir ?? `${dir}/.git`}\n${clone.common ?? `${dir}/.git`}\n` }
+    if (verb === REPO_READ) {
+      const common = commonOf(clones, dir)
+      return common === undefined ? { exitCode: 128, stdout: '' } : { exitCode: 0, stdout: `${clones[dir]?.top ?? dir}\n${common}\n` }
+    }
     if (verb === 'rev-parse --verify -q abc123^{commit}') return clone?.base ? { exitCode: 0, stdout: `${clone.base}\n` } : { exitCode: 1, stdout: '' }
-    if (/^rev-parse --verify (-q|--quiet) refs\/heads\//.test(verb)) return clone?.tip ? { exitCode: 0, stdout: `${clone.tip}\n` } : { exitCode: 1, stdout: '' }
+    if (/^rev-parse --verify (-q|--quiet) refs\/heads\//.test(verb)) {
+      const tip = clone?.tips?.[(argv.at(-1) as string).slice('refs/heads/'.length)] ?? clone?.tip
+      return tip ? { exitCode: 0, stdout: `${tip}\n` } : { exitCode: 1, stdout: '' }
+    }
     if (verb === 'status --porcelain') {
       const owner = Object.values(clones).find(other => other.status !== undefined)
       return owner?.status === null ? { exitCode: 128, stdout: '' } : { exitCode: 0, stdout: owner?.status ?? '' }
@@ -1458,6 +1476,7 @@ describe('every git read in another clone or its tree runs with hooks off', () =
     expect(there.filter(argv => argv[3] === '-c').map(argv => argv.slice(5, 7).join(' '))).toEqual([
       'rev-parse --path-format=absolute',
       'rev-parse --verify',
+      'rev-parse --path-format=absolute',
       'rev-parse --verify',
       'status --porcelain',
     ])
@@ -1622,18 +1641,25 @@ describe('a unit of another local clone: the branch delete', () => {
     b.files.set(OUT_TREE, '')
     expectRefused(await bash($, b, OUT_DELETE))
     expect(b.runs.filter(argv => argv.includes(OUT_TREE))).toEqual([])
-    expect(b.quiet.map(argv => argv.slice(5, 7).join(' '))).toEqual(['rev-parse --verify'])
+    expect(b.quiet.map(argv => argv.slice(5, 7).join(' '))).toEqual(['rev-parse --path-format=absolute', 'rev-parse --path-format=absolute', 'rev-parse --verify'])
   })
 
-  for (const line of [`cd ${CLONE} && git branch -D review/1`, 'git -C src/other branch -D review/1', `git --git-dir=${CLONE}/.git branch -D review/1`]) {
+  for (const line of ['git -C src/other branch -D review/1', `git --git-dir=${CLONE}/.git branch -D review/1`, `GIT_DIR=${CLONE}/.git git branch -D review/1`, `env git -C ${CLONE} branch -D review/1`, 'cd "$X" && git branch -D review/1']) {
     test(`a delete of a recorded name whose repository the guard cannot place, ${JSON.stringify(line)}, is refused`, async ($, on) => {
       const b = await outside($, on)
       seed(b, [review({ worktree: null })])
       const answer = await bash($, b, line)
       expectRefused(answer)
-      expect(answer.deny).toContain('Delete it alone on its line, as git -C <absolute clone path> branch -D <branch>.')
+      expect(answer.deny).toContain('the guard cannot tell which repository the delete reaches')
+      expect(answer.deny).toContain('Delete it alone on its line, as git -C <absolute clone path> branch -D <branch>, with no variable, wrapper or git directory option.')
     })
   }
+
+  test('a delete the guard cannot place runs when the recorded branch no longer exists in its clone', async ($, on) => {
+    const b = await outside($, on, { [CLONE]: { tip: null } })
+    seed(b, [review({ worktree: null })])
+    expect((await bash($, b, 'git -C src/other branch -D review/1')).reached).toBe(true)
+  })
 
   for (const line of ['git branch -D review/1', 'git -C /repo branch -D review/1', `git -C ${CLONE} branch -D review/2`, 'true && git branch -D unit/x']) {
     test(`${JSON.stringify(line)}, in the project or of a name the ledger holds for no other clone, keeps today's verdict`, async ($, on) => {
@@ -1647,6 +1673,173 @@ describe('a unit of another local clone: the branch delete', () => {
     const b = await outside($, on)
     seed(b, [review({ worktree: null })])
     expectRefused(await bash($, b, OUT_DELETE, { agentId: SUB }))
+  })
+})
+
+describe('a branch delete is judged by the repository it reaches and by the entry that describes the present branch', () => {
+  const LINK = '/links/other'
+  const LINKED = '/wt/other-linked'
+  const NESTED = '/repo/vendor/other'
+  const spelled = (dir: string): Record<string, Clone> => ({ [CLONE]: { tip: 'c9', status: '' }, [dir]: { common: `${CLONE}/.git` } })
+
+  for (const [name, stale] of [
+    ["this session's own cleaned entry", review({ worktree: null, start: 'c5' })],
+    ["another session's cleaned entry", review({ session: 'old-session', worktree: null, start: 'c5' })],
+    ["another session's entry whose tree is still named", review({ session: 'old-session', start: 'c5' })],
+  ] as const) {
+    test(`a reused review branch is deleted on its current unit, whatever ${name} says`, async ($, on) => {
+      const b = await outside($, on)
+      seed(b, [stale, review({ worktree: null, createdAt: 2 })])
+      expect((await bash($, b, OUT_DELETE)).reached).toBe(true)
+    })
+  }
+
+  test('the newest entry decides even when it is listed first, and its moved branch is refused', async ($, on) => {
+    const b = await outside($, on, { [CLONE]: { tip: 'c5' } })
+    seed(b, [review({ worktree: null, createdAt: 2 }), review({ worktree: null, start: 'c5' })])
+    const answer = await bash($, b, OUT_DELETE)
+    expectRefused(answer)
+    expect(answer.deny).toContain('it points at c5, and its add started it at c9')
+  })
+
+  test('a current unit whose tree is removed is still the present one', async ($, on) => {
+    const b = await outside($, on, { [CLONE]: { tip: 'c10' } })
+    seed(b, [review({ worktree: null, start: 'c10' }), review({ worktree: null, createdAt: 2 })])
+    expectRefused(await bash($, b, OUT_DELETE))
+  })
+
+  for (const [name, dir, clones] of [
+    ['a symbolic link to the clone', LINK, spelled(LINK)],
+    ['the clone in another letter case', '/src/OTHER', spelled('/src/OTHER')],
+    ['another linked worktree of the clone', LINKED, spelled(LINKED)],
+  ] as const) {
+    for (const [why, change, text] of [
+      ['commits of its own', { tip: 'c10' }, 'holds commits of its own'],
+      ['a dirty tree', { status: ' M a.ts\n' }, 'still holds a change or an untracked file'],
+      ['another session', { session: 'old-session' }, 'belongs to a unit that session old-session recorded'],
+    ] as const) {
+      test(`a delete through ${name} is refused for ${why}`, async ($, on) => {
+        const isEntry = 'session' in change
+        const b = await outside($, on, { ...clones, [CLONE]: { tip: 'c9', status: '', ...(isEntry ? {} : change) } })
+        seed(b, [review(isEntry ? change : {})])
+        b.files.set(OUT_TREE, '')
+        const answer = await bash($, b, `git -C ${dir} branch -D review/1`)
+        expectRefused(answer)
+        expect(answer.deny).toContain(text)
+      })
+    }
+
+    test(`a delete through ${name} runs for this session's clean unit at its start`, async ($, on) => {
+      const b = await outside($, on, clones)
+      seed(b, [review()])
+      b.files.set(OUT_TREE, '')
+      expect((await bash($, b, `git -C ${dir} branch -D review/1`)).reached).toBe(true)
+    })
+  }
+
+  test('a delete in a clone nested inside the project folder is checked against its entry', async ($, on) => {
+    const b = await outside($, on, { [NESTED]: { tip: 'c10' } })
+    seed(b, [review({ project: NESTED, worktree: null })])
+    const answer = await bash($, b, `git -C ${NESTED} branch -D review/1`)
+    expectRefused(answer)
+    expect(answer.deny).toContain(`the branch review/1 in ${NESTED} holds commits of its own`)
+  })
+
+  test('a delete after a cd into the clone is placed there and checked', async ($, on) => {
+    const b = await outside($, on, { [CLONE]: { tip: 'c10' } })
+    seed(b, [review({ worktree: null })])
+    expect((await bash($, b, `cd ${CLONE} && git branch -D review/1`)).deny).toContain('holds commits of its own')
+    b.clones[CLONE] = { tip: 'c9' }
+    expect((await bash($, b, `cd ${CLONE} && git branch -D review/1`)).reached).toBe(true)
+  })
+
+  for (const [line, isRefused] of [
+    [`${OUT_GIT} update-ref -d refs/heads/review/1`, true],
+    [`git -C ${CLONE} update-ref --delete refs/heads/REVIEW/1`, true],
+    [`git -C ${CLONE} update-ref -d refs/heads/review/2`, false],
+  ] as const) {
+    test(`${JSON.stringify(line)}, once Mike approves the branch reset, is ${isRefused ? 'still refused for' : 'run without'} commits of its own`, async ($, on) => {
+      const b = await outside($, on, { [CLONE]: { tips: { 'review/1': 'c10', 'review/2': 'c9' } } })
+      seed(b, [review({ worktree: null }), review({ worktree: null, unit: 'pr-2', branch: 'review/2', createdAt: 2 })])
+      b.repos[CLONE] = { head: 'c9', pushed: 'c9', branch: 'main', originHead: 'main', originUrl: 'git@github.com:o/other.git' }
+      const gated = (await bash($, b, line)).deny ?? ''
+      const [, repository, branch] = /the repository (\S+), and the branch (\S+)\./.exec(gated) ?? []
+      b.pick = 'Run it'
+      const question = { tool: 'AskUserQuestion', questions: [{ question: `Run \`${line}\` in ${repository}, on ${branch}?`, header: 'Approve', options: [{ label: 'Run it', description: 'Run it' }, { label: 'Not now', description: 'Not now' }], multiSelect: false }] }
+      expect((await $.tool.call(question as never)).deny).toBeUndefined()
+      const answer = await bash($, b, line)
+      if (isRefused) {
+        expectRefused(answer)
+        expect(answer.deny).toContain(`the branch review/1 in ${CLONE} holds commits of its own`)
+      } else expect(answer.reached).toBe(true)
+    })
+  }
+
+  for (const [line, isRefused] of [
+    [`git -C ${CLONE} branch -D REVIEW/1`, true],
+    [`git -C ${CLONE} branch -D review/2 review/1`, true],
+    [`git -C ${CLONE} branch -D review/1 && git -C ${CLONE} branch -D review/2`, true],
+    [`git -C ${CLONE} branch -D review/2`, false],
+  ] as const) {
+    test(`${JSON.stringify(line)} is ${isRefused ? 'refused' : 'run'} when review/1 holds commits of its own and review/2 does not`, async ($, on) => {
+      const b = await outside($, on, { [CLONE]: { tips: { 'review/1': 'c10', 'review/2': 'c9' } } })
+      seed(b, [review({ worktree: null }), review({ worktree: null, unit: 'pr-2', branch: 'review/2', createdAt: 2 })])
+      const answer = await bash($, b, line)
+      if (isRefused) {
+        expectRefused(answer)
+        expect(answer.deny).toContain(`the branch review/1 in ${CLONE} holds commits of its own`)
+      } else expect(answer.reached).toBe(true)
+    })
+  }
+
+  test('two branches on one line both run when each passes', async ($, on) => {
+    const b = await outside($, on)
+    seed(b, [review({ worktree: null }), review({ worktree: null, unit: 'pr-2', branch: 'review/2', createdAt: 2 })])
+    expect((await bash($, b, `git -C ${CLONE} branch -D review/1 review/2`)).reached).toBe(true)
+  })
+
+  test('a forged entry whose tree is no unit folder is refused, and no status runs at its path', async ($, on) => {
+    const b = await outside($, on, { [CLONE]: { tip: 'c9', status: '' } })
+    seed(b, [review({ worktree: '/forged/tree' })])
+    b.files.set('/forged/tree', '')
+    const answer = await bash($, b, OUT_DELETE)
+    expectRefused(answer)
+    expect(answer.deny).toContain('names /forged/tree, which is not a unit folder under the worktree root')
+    expect(b.runs.filter(argv => argv.includes('/forged/tree'))).toEqual([])
+  })
+
+  for (const line of ['cd /repo && git branch -D review/1', 'git merge --squash review/1 && git branch -D review/1', 'git -C /repo/src branch -D review/1', 'git branch -D Review/1']) {
+    test(`the project line ${JSON.stringify(line)} runs beside a cleaned and a foreign entry of the same name`, async ($, on) => {
+      const b = await outside($, on, { [CLONE]: { tip: 'c10' }, '/repo/src': { top: '/repo', common: '/repo/.git' } })
+      seed(b, [review({ worktree: null }), review({ session: 'old-session', createdAt: 2 })])
+      expect((await bash($, b, line)).reached).toBe(true)
+    })
+  }
+
+  describe('with an unreadable ledger', () => {
+    for (const line of ['git branch -D unit/a', 'git -C /repo branch -D unit/a', 'cd /repo && git branch -D unit/a', 'git merge --squash unit/a && git branch -D unit/a']) {
+      test(`the project delete ${JSON.stringify(line)} still runs`, async ($, on) => {
+        const b = await outside($, on)
+        b.files.set(LEDGER, '{nope')
+        expect((await bash($, b, line)).reached).toBe(true)
+      })
+    }
+
+    for (const line of [OUT_DELETE, `git -C ${LINK} branch -D review/1`, 'git -C src/other branch -D review/1', `cd ${CLONE} && git branch -D review/1`, `git --git-dir=${CLONE}/.git branch -D review/1`]) {
+      test(`a delete that may reach another repository, ${JSON.stringify(line)}, is refused and says how to proceed`, async ($, on) => {
+        const b = await outside($, on, spelled(LINK))
+        b.files.set(LEDGER, '{nope')
+        const answer = await bash($, b, line)
+        expectRefused(answer)
+        expect(answer.deny).toContain(`the provisioning ledger at ${LEDGER} cannot be read (the file is not valid JSON)`)
+        expect(answer.deny).toContain("Delete nothing outside the project until the ledger reads. A delete in the session's project still runs. Report the ledger to Mike, who repairs or moves the file.")
+      })
+    }
+  })
+
+  test('the rules describe the delete check', () => {
+    expect(LEDGER_RULES).toContain('It finds the repository the delete reaches by its git common folder, however the path is spelled, and judges the newest ledger entry for that branch name in that repository')
+    expect(LEDGER_RULES).toContain("A delete in the session's own project is not checked. While the ledger cannot be read, a main-session delete that may reach another repository is refused.")
   })
 })
 

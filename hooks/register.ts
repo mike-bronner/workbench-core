@@ -236,7 +236,7 @@ import {
   toolSearchRoots,
 } from './mods/guards'
 import type { CwdPlace, SearchRoot } from './mods/guards'
-import type { DeleteFact, Landed, LedgerCommand, LedgerEntry, LedgerRead, Leftover } from './mods/ledger'
+import type { DeleteFact, DeleteJudgment, Landed, LedgerCommand, LedgerEntry, LedgerRead, Leftover, PlacedEntry } from './mods/ledger'
 import {
   BACKGROUND_REFUSAL,
   HOOKS_OFF,
@@ -258,7 +258,8 @@ import {
   leftoverCorruptOf,
   namesUnitBranch,
   normalPathOf,
-  outsideDeletesOf,
+  deleteSitesOf,
+  presentEntriesOf,
   ownUnitsOf,
   placeOf,
   rootOf,
@@ -2045,7 +2046,7 @@ async function cloneProblemOf($: EngineInterface, clone: string): Promise<string
   return gitDir === common ? undefined : `${clone} is a linked worktree of the repository at ${common}, not the main checkout of a clone`
 }
 
-async function deleteFactsOf($: EngineInterface, entries: readonly LedgerEntry[], home: string, session: string): Promise<DeleteFact[]> {
+async function deleteFactsOf($: EngineInterface, entries: readonly LedgerEntry[], home: string | undefined, session: string): Promise<DeleteFact[]> {
   const facts: DeleteFact[] = []
   for (const entry of entries) {
     const read = await quietGitOf($, entry.project, ['rev-parse', '--verify', '-q', `refs/heads/${entry.branch}`])
@@ -2058,10 +2059,51 @@ async function deleteFactsOf($: EngineInterface, entries: readonly LedgerEntry[]
   return facts
 }
 
+async function deleteJudgmentOf($: EngineInterface, line: string, read: LedgerRead, home: string | undefined, project: string, cwd: string, session: string): Promise<DeleteJudgment> {
+  const parse = parseShell(line)
+  const sites = await settled($, get => deleteSitesOf(line, parse, cwd, home, get))
+  const names = new Set(sites.flatMap(site => site.branches.map(branch => branch.toLowerCase())))
+  const named = 'corrupt' in read ? [] : read.entries.filter(entry => names.has(entry.branch.toLowerCase()))
+  if (!('corrupt' in read) && named.length === 0) return { checks: [], unplaced: [], isElsewhere: false }
+  const commons = new Map<string, Promise<string | undefined>>()
+  const commonOf = (dir: string): Promise<string | undefined> => {
+    if (!commons.has(dir)) commons.set(dir, repoOf($, dir, true).then(repo => repo?.common, () => undefined))
+    return commons.get(dir) as Promise<string | undefined>
+  }
+  const own = await commonOf(project)
+  const placed: PlacedEntry[] = []
+  for (const entry of named) {
+    const common = await commonOf(entry.project)
+    if (common !== undefined && common !== own) placed.push({ entry, common })
+  }
+  const checks = new Set<LedgerEntry>()
+  const unplaced = new Set<LedgerEntry>()
+  let isElsewhere = false
+  for (const site of sites) {
+    for (const dir of site.dirs) {
+      const common = dir === undefined ? undefined : await commonOf(dir)
+      if (common !== undefined && common === own) continue
+      isElsewhere = true
+      for (const branch of site.branches) for (const entry of presentEntriesOf(placed, branch, common)) (common === undefined ? unplaced : checks).add(entry)
+    }
+  }
+  return { checks: await deleteFactsOf($, [...checks], home, session), unplaced: await deleteFactsOf($, [...unplaced], home, session), isElsewhere }
+}
+
+async function mainDeleteCall($: EngineInterface, e: { command: string }, command: LedgerCommand, home: string | undefined, next: (e: never) => Promise<ToolCallResult>): Promise<ToolCallResult> {
+  const path = home ? ledgerPathOf(home) : `~/${LEDGER_FILE}`
+  const read: LedgerRead = home ? await ledgerRead($, path) : { corrupt: 'HOME is not set, so the file cannot be named' }
+  const [project, cwd, session] = [await $.session.root(), await $.session.cwd(), await $.session.id()]
+  const deletes = await deleteJudgmentOf($, e.command, read, home || undefined, project, cwd, session)
+  const facts = { lane: 'main' as const, home: home || undefined, project, cwd, session, now: await $.clock.now(), isPathTaken: false, isRealTree: true, database: undefined, names: {}, rootProblem: undefined, deletes }
+  const plan = ledgerPlanOf(command, facts, read, path)
+  return typeof plan === 'object' && 'deny' in plan ? plan : next(e as never)
+}
+
 async function ledgerCall($: EngineInterface, e: { command: string; agentId?: string; run_in_background?: boolean }, command: LedgerCommand, next: (e: never) => Promise<ToolCallResult>): Promise<ToolCallResult> {
   const lane = await $.workbench.callerLane(e.agentId === undefined ? {} : { agentId: e.agentId }).catch((): WorkbenchCallerLane => 'sub-agent')
   const home = await $.env.get('HOME')
-  if (lane === 'main' && command.kind === 'branch-delete' && !home) return next(e as never)
+  if (lane === 'main' && command.kind === 'branch-delete') return mainDeleteCall($, e, command, home, next)
   if (!home) return corruptRefusal(`~/${LEDGER_FILE}`, 'HOME is not set, so the file cannot be named')
   const path = ledgerPathOf(home)
   const project = await $.session.root()
@@ -2075,7 +2117,6 @@ async function ledgerCall($: EngineInterface, e: { command: string; agentId?: st
   const isPathTaken = target !== undefined && (await $.fs.stat(target).then(() => true, () => false))
   const isRealTree = isTreeLine && unit !== undefined ? await isRealUnit($, home, owner, unit, command.path) : true
   const read = lane === 'main' || command.kind === 'branch-delete' ? await ledgerRead($, path) : { entries: [] }
-  if (lane === 'main' && command.kind === 'branch-delete' && 'corrupt' in read) return next(e as never)
   const names: Record<string, string> = {}
   if ((command.kind === 'create' || command.kind === 'drop') && 'entries' in read) {
     for (const entry of read.entries.filter(other => other.project === project)) names[entry.unit] = await unitDatabaseOf(project, entry.unit)
@@ -2085,10 +2126,7 @@ async function ledgerCall($: EngineInterface, e: { command: string; agentId?: st
   const cloneProblem = isAdd && isOutside ? await cloneProblemOf($, owner) : undefined
   const startArgs = command.kind === 'add' ? ['rev-parse', '--verify', '-q', `${command.base ?? 'HEAD'}^{commit}`] : []
   const start = !isAdd || cloneProblem !== undefined ? undefined : isOutside ? await quietGitOf($, owner, startArgs).then(out => (out?.exitCode === 0 ? out.stdout.trim() || undefined : undefined)) : await gitOut($, project, startArgs)
-  const outside = lane === 'main' && command.kind === 'branch-delete' && 'entries' in read ? outsideDeletesOf(command, read.entries, project, cwd) : []
-  const session = await $.session.id()
-  const deletes = outside === 'unplaced' ? outside : await deleteFactsOf($, outside, home, session)
-  const facts = { lane, home, project, cwd, session, now: await $.clock.now(), isPathTaken, isRealTree, database, names, rootProblem, start, cloneProblem, deletes }
+  const facts = { lane, home, project, cwd, session: await $.session.id(), now: await $.clock.now(), isPathTaken, isRealTree, database, names, rootProblem, start, cloneProblem }
   const plan = ledgerPlanOf(command, facts, read, path)
   if (plan === 'pass') return next(e as never)
   if ('deny' in plan) return plan

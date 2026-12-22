@@ -1,4 +1,7 @@
 import type { WorkbenchCallerLane as CallerLane, WorkbenchShellParse as ShellParse, WorkbenchShellStatement as Statement } from '../../types'
+import type { FactGetter } from './destructive-scope.ts'
+import { GIT_ENV_MOVES, cwdsAfter, gitDirectory, isLinearLine } from './destructive-scope.ts'
+import { movesFolder } from './shell.ts'
 
 export const LEDGER_FILE = '.claude-workbench/provisioning/ledger.json'
 export const MAX_DATABASE = 55
@@ -29,9 +32,15 @@ export type LedgerCommand =
   | { kind: 'remove'; dir: string | undefined; path: string }
   | { kind: 'create'; name: string; connection: string }
   | { kind: 'drop'; name: string; connection: string }
-  | { kind: 'branch-delete'; branches: readonly string[]; dir: string | undefined | null }
+  | { kind: 'branch-delete'; branches: readonly string[] }
 
 export type DeleteFact = { entry: LedgerEntry; tip: string | undefined; tree: 'gone' | 'clean' | 'dirty' }
+
+export type DeleteJudgment = { checks: readonly DeleteFact[]; unplaced: readonly DeleteFact[]; isElsewhere: boolean }
+
+export type DeleteSite = { branches: readonly string[]; dirs: readonly (string | undefined)[] }
+
+export type PlacedEntry = { entry: LedgerEntry; common: string }
 
 type Edit = (entries: readonly LedgerEntry[]) => LedgerEntry[]
 
@@ -51,7 +60,7 @@ export type LedgerFacts = {
   rootProblem: string | undefined
   start?: string | undefined
   cloneProblem?: string | undefined
-  deletes?: readonly DeleteFact[] | 'unplaced'
+  deletes?: DeleteJudgment
 }
 
 export const LEDGER_RULES =
@@ -69,7 +78,7 @@ export const LEDGER_RULES =
   'Once a unit a session recorded has landed, that session tears it down itself, without asking Mike: it removes the worktree, deletes the branch with git branch -D, then drops the database if it created one. ' +
   'A unit has landed only when its tree is clean and its branch is merged into HEAD, or squash-landed: every file the branch changed matches the tree HEAD has committed, so a squash that waits for its commit has not landed. Never delete a unit branch that has not landed. ' +
   'A review branch never lands. Delete one with git branch -D only when its tree is gone or clean and the branch still points at the commit its add started from, so it holds no commit of its own. ' +
-  'The main session deletes a branch with git branch -d or -D, and a sub-agent may not delete a unit branch. For a unit of another clone, the guard checks the delete itself: the unit must be this session\'s, its tree gone or clean, and its branch still at its start. ' +
+  'The main session deletes a branch with git branch -d or -D, and a sub-agent may not delete a unit branch. For a unit of another clone, the guard checks the delete itself. It finds the repository the delete reaches by its git common folder, however the path is spelled, and judges the newest ledger entry for that branch name in that repository: the unit must be this session\'s, its tree gone or clean, and its branch still at its start. A delete in the session\'s own project is not checked. While the ledger cannot be read, a main-session delete that may reach another repository is refused. ' +
   'A sub-agent provisions nothing: it reports the need to its orchestrator. ' +
   'For anything else, stop and ask Mike, who runs the command himself with the ! prefix. ' +
   'Read-only commands still run: git worktree list, psql -c "SELECT ...", mysqladmin status.'
@@ -132,6 +141,12 @@ export const corruptRefusal = (path: string, why: string): { deny: string } =>
   refusal(
     `the provisioning ledger at ${path} cannot be read (${why}), so this guard cannot tell what it recorded. Creating and removing a worktree or a database are refused until it reads`,
     'Report this to Mike, who repairs or moves the file.',
+  )
+
+export const corruptDeleteRefusal = (path: string, why: string): { deny: string } =>
+  refusal(
+    `the provisioning ledger at ${path} cannot be read (${why}), and this branch delete may reach a repository other than the session's project, so the guard cannot tell whether it deletes a unit branch of another clone`,
+    "Delete nothing outside the project until the ledger reads. A delete in the session's project still runs. Report the ledger to Mike, who repairs or moves the file.",
   )
 
 export const unwrittenRefusal = (path: string): { deny: string } =>
@@ -228,16 +243,51 @@ function databaseCommandOf(s: Statement): LedgerCommand | undefined {
 
 const DELETE_CLUSTER = /^-[A-Za-z]*[dD][A-Za-z]*$/
 
-export function branchDeletesOf(parse: ShellParse): string[] {
-  const branches: string[] = []
+function deletedBranchesOf(s: Statement): string[] {
+  if (s.name !== 'git' || s.subcommandAt < 0) return []
+  const [sub, ...rest] = s.args.slice(s.subcommandAt)
+  const isDelete = rest.some(arg => DELETE_CLUSTER.test(arg) || arg === '--delete')
+  if (sub === 'branch' && isDelete) return rest.filter(isOperand)
+  if (sub === 'update-ref' && isDelete) return rest.filter(isOperand).slice(0, 1).map(ref => ref.replace(/^refs\/heads\//, ''))
+  return []
+}
+
+export const branchDeletesOf = (parse: ShellParse): string[] => parse.statements.flatMap(deletedBranchesOf)
+
+const ENV_SETTERS: ReadonlySet<string> = new Set(['export', 'declare', 'typeset'])
+
+export function deleteSitesOf(line: string, parse: ShellParse, cwd: string, home: string | undefined, get: FactGetter): DeleteSite[] {
+  const isLinear = isLinearLine(line)
+  const assigned = parse.statements.flatMap(s => [...s.assignments, ...(ENV_SETTERS.has(s.name) ? s.args : [])])
+  const isMoved = parse.unknowns.length > 0 || assigned.some(word => GIT_ENV_MOVES.has(word.split(/\+?=/)[0] as string))
+  let cwds: (string | undefined)[] = [cwd]
+  const sites: DeleteSite[] = []
   for (const s of parse.statements) {
-    if (s.name !== 'git' || s.subcommandAt < 0) continue
-    const [sub, ...rest] = s.args.slice(s.subcommandAt)
-    const isDelete = rest.some(arg => DELETE_CLUSTER.test(arg) || arg === '--delete')
-    if (sub === 'branch' && isDelete) branches.push(...rest.filter(isOperand))
-    if (sub === 'update-ref' && isDelete) branches.push(...rest.filter(isOperand).slice(0, 1).map(ref => ref.replace(/^refs\/heads\//, '')))
+    if (movesFolder(s)) {
+      cwds = cwdsAfter(s, cwds, isLinear, get, home)
+      continue
+    }
+    const branches = deletedBranchesOf(s)
+    if (branches.length === 0) continue
+    const isUnread = isMoved || !s.isPlaced || s.source !== 'line' || s.wrappers.length > 0
+    const dirOf = (at: string | undefined): string | undefined => {
+      const found = gitDirectory(s.args, at)
+      return 'dir' in found ? found.dir : undefined
+    }
+    const dirs = isUnread ? [undefined] : cwds.map(dirOf)
+    sites.push({ branches, dirs: [...new Set(dirs)] })
   }
-  return branches
+  return sites
+}
+
+export function presentEntriesOf(placed: readonly PlacedEntry[], branch: string, common: string | undefined): LedgerEntry[] {
+  const newest = new Map<string, LedgerEntry>()
+  for (const { entry, common: at } of placed) {
+    if (entry.branch.toLowerCase() !== branch.toLowerCase() || (common !== undefined && at !== common)) continue
+    const held = newest.get(at)
+    if (held === undefined || entry.createdAt > held.createdAt) newest.set(at, entry)
+  }
+  return [...newest.values()]
 }
 
 export function ledgerCommandOf(parse: ShellParse): LedgerCommand | undefined {
@@ -245,7 +295,7 @@ export function ledgerCommandOf(parse: ShellParse): LedgerCommand | undefined {
   const command = s === undefined ? undefined : s.name === 'git' ? gitCommandOf(s) : databaseCommandOf(s)
   if (command !== undefined) return command
   const branches = branchDeletesOf(parse)
-  return branches.length === 0 ? undefined : { kind: 'branch-delete', branches, dir: s?.name === 'git' ? gitDirOf(s) : null }
+  return branches.length === 0 ? undefined : { kind: 'branch-delete', branches }
 }
 
 export const isProvisioningLine = (command: LedgerCommand | undefined): boolean => command !== undefined && command.kind !== 'branch-delete'
@@ -298,21 +348,9 @@ const otherSessionRefusal = (what: string, entry: LedgerEntry, advice: string): 
 
 const cleanupAdviceOf = (cleanup: string): string => `Remove nothing. Report it to Mike, who cleans it up himself with the ! prefix: ${cleanup}`
 
-const isAtOrInside = (path: string, dir: string): boolean => path === dir || path.startsWith(`${dir}/`)
-
 export function placeOf(dir: string | undefined, project: string, cwd: string): string | undefined {
   const place = normalPathOf(dir ?? cwd)
   return place === project ? project : dir === undefined ? undefined : place
-}
-
-export function outsideDeletesOf(command: { branches: readonly string[]; dir: string | undefined | null }, entries: readonly LedgerEntry[], project: string, cwd: string): LedgerEntry[] | 'unplaced' {
-  const names = command.branches.map(branch => branch.toLowerCase())
-  const named = entries.filter(entry => entry.project !== project && names.includes(entry.branch.toLowerCase()))
-  if (named.length === 0) return []
-  const place = command.dir === null ? undefined : normalPathOf(command.dir ?? cwd)
-  if (place === undefined) return 'unplaced'
-  if (isAtOrInside(place, project)) return []
-  return named.filter(entry => isAtOrInside(place, entry.project) || (entry.worktree !== null && isAtOrInside(place, entry.worktree)))
 }
 
 function deleteRefusalOf({ entry, tip, tree }: DeleteFact, facts: LedgerFacts): { deny: string } | undefined {
@@ -337,13 +375,16 @@ export function ledgerPlanOf(command: LedgerCommand, facts: LedgerFacts, read: L
   const isMain = facts.lane === 'main'
   if (command.kind === 'branch-delete') {
     if (isMain) {
-      if (facts.deletes === 'unplaced') {
+      const deletes = facts.deletes ?? { checks: [], unplaced: [], isElsewhere: false }
+      if ('corrupt' in read) return deletes.isElsewhere ? corruptDeleteRefusal(path, read.corrupt) : 'pass'
+      const unplaced = [...new Set(deletes.unplaced.filter(fact => fact.tip !== undefined).map(fact => fact.entry.branch))]
+      if (unplaced.length > 0) {
         return refusal(
-          `this line deletes ${command.branches.join(', ')}, a branch name the provisioning ledger recorded for a unit of another clone, and the guard cannot tell which repository the delete runs in`,
-          'Delete it alone on its line, as git -C <absolute clone path> branch -D <branch>.',
+          `this line deletes ${unplaced.join(', ')}, a branch the provisioning ledger recorded for a unit of another clone, where it still exists, and the guard cannot tell which repository the delete reaches`,
+          'Delete it alone on its line, as git -C <absolute clone path> branch -D <branch>, with no variable, wrapper or git directory option.',
         )
       }
-      for (const fact of facts.deletes ?? []) {
+      for (const fact of deletes.checks) {
         const denied = deleteRefusalOf(fact, facts)
         if (denied !== undefined) return denied
       }

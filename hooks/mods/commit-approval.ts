@@ -1880,6 +1880,13 @@ const SPEAKER = /^\s*i\s+/i
 
 const isLandingQuestion = (question: Question): boolean => LANDING_WORD.test(spokenOf(question))
 
+const NAME_TOKEN = /[A-Za-z0-9]+(?:[-_./][A-Za-z0-9]+)+/g
+
+const unnamedOf = (question: Question, label: string): string => {
+  const asked = `${textOf(question?.question)} ${textOf(question?.header)}`.toLowerCase()
+  return label.replace(NAME_TOKEN, name => (isNamedIn(asked, name.toLowerCase()) ? ' ' : name))
+}
+
 const isCommitQuestion = (question: Question): boolean => labelsOf(question).some(label => COMMIT_OPTION.test(label) || requestedOf(label).includes('commit'))
 
 export function approvalOf(question: Question, label: string): PickAction | undefined {
@@ -1887,8 +1894,9 @@ export function approvalOf(question: Question, label: string): PickAction | unde
   if (isCommitQuestion(question)) return undefined
   const named = namedActionsOf(question)
   const isLanding = isLandingQuestion(question)
-  const isPullRequest = isLanding && PULL_REQUEST_WORD.test(label)
-  const merges = isLanding ? requestedOf(label.replace(SPEAKER, '')).includes('merge') : actions.includes('merge') && named.has('merge')
+  const unnamed = isLanding ? unnamedOf(question, label) : label
+  const isPullRequest = isLanding && PULL_REQUEST_WORD.test(unnamed)
+  const merges = isLanding ? requestedOf(unnamed.replace(SPEAKER, '')).includes('merge') : actions.includes('merge') && named.has('merge')
   if (!isPullRequest && merges) return 'merge'
   return actions.includes('push') && named.has('push') ? 'push' : undefined
 }

@@ -349,6 +349,15 @@ describe('AC2: a commit question approves nothing, and its labels never approve 
     expect(bundleRefusalOf([OTHER_QUESTION, question('Which way for fix/x?', ['Merge locally', 'Leave it'])])).toBeUndefined()
     expect(answered(question('Should fix/x stay as it is?', ['I merge locally into main', 'Leave it']), 'I merge locally into main')).toBeUndefined()
     expect(answered(question('Merge PR 12 into main?', ['Merge PR 12', 'Not yet']), 'Merge PR 12')).toBe('merge')
+    for (const branch of ['batch-review-prs', 'fix/pr', 'pr-12', 'feat/pull-request', 'docs/prs.v2', 'review_prs']) {
+      const named = (label: string) => question(`How should the branch ${branch} land on main?`, [label, 'Leave it'])
+      const local = `I merge ${branch} into main locally`
+      expect([branch, answered(named(local), local)]).toEqual([branch, 'merge'])
+      expect([branch, answered(question(`How should the branch \`${branch}\` land on main?`, [local, 'Leave it']), local)]).toEqual([branch, 'merge'])
+      for (const label of [`Open a PR for ${branch}`, `Open PRs for ${branch}`, `Open a pull request for ${branch}`, `Merge ${branch} through a PR`, `Merge ${branch} in a pull request`])
+        expect([label, answered(named(label), label)]).toEqual([label, undefined])
+    }
+    expect(answered(question('How should fix/x land on main?', ['I merge batch-review-prs into main locally', 'Leave it']), 'I merge batch-review-prs into main locally')).toBeUndefined()
     expect(pickOf([PUSH_QUESTION], { answers: { other: 'Push' } })).toBeUndefined()
     expect(pickOf([PUSH_QUESTION], undefined)).toBeUndefined()
     expect(pickOf(undefined, { answers: { [PUSH_QUESTION.question]: 'Push' } })).toBeUndefined()
@@ -384,6 +393,17 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
     expect(await bash($, b, 'gh pr merge 12')).toMatch(MERGE_TARGET_REFUSAL)
     expect(await bash($, b, 'git merge --no-ff fix/x')).toBeUndefined()
     expect(await bash($, b, 'git merge --no-ff fix/x')).toMatch(DECLINED.merge)
+  })
+
+  test('a local merge pick that names a branch holding "prs" runs one merge of that branch, and a pull request pick beside it runs none', async ($, on) => {
+    const b = bench(on)
+    await session($)
+    const landing = question('How should the branch batch-review-prs land on main?', ['Open a PR for batch-review-prs', 'I merge batch-review-prs into main locally'])
+    await pick($, b, 'Open a PR for batch-review-prs', [landing])
+    expect(await bash($, b, 'git merge batch-review-prs')).toMatch(DECLINED.merge)
+    await pick($, b, 'I merge batch-review-prs into main locally', [landing])
+    expect(await bash($, b, 'git merge batch-review-prs')).toBeUndefined()
+    expect(await bash($, b, 'git merge batch-review-prs')).toMatch(DECLINED.merge)
   })
 
   test('a local merge pick on a landing question that names no branch approves no merge of any branch', async ($, on) => {

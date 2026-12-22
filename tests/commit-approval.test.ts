@@ -27,6 +27,7 @@ import {
   branchesOf,
   pullRebasesOf,
   readLine,
+  requestedOf,
   rewriteKindsOf,
   rewritesAt,
   rewriteNameOf,
@@ -449,6 +450,10 @@ describe('AC2: a commit question approves nothing, and its labels never approve 
         'I merge main into feat/x first',
         'Merge upstream/master into this branch',
         'Merge origin/main first',
+        'Merge main',
+        'Merge main.',
+        'Merge `main`',
+        'Merge origin/main',
       ]) {
         expect([asked, label, answeredOf(question(asked, [label, 'Leave it']), label, refs)]).toEqual([asked, label, undefined])
         expect([asked, label, answeredOf(question(asked, [label, 'Leave it']), label)]).toEqual([asked, label, undefined])
@@ -458,17 +463,33 @@ describe('AC2: a commit question approves nothing, and its labels never approve 
     }
   })
 
-  test('a label that names the default branch anywhere but as the place the merge goes approves no merge, whatever words surround it', () => {
-    const refs = 'refs/heads/main\nrefs/heads/feat/x\nrefs/remotes/origin/main\nrefs/remotes/origin/feat/x'
-    const asked = 'How should feat/x land? It is behind origin/main.'
+  const SYNC_REFS = 'refs/heads/main\nrefs/heads/feat/x\nrefs/remotes/origin/main\nrefs/remotes/origin/feat/x'
+  const BEHIND = 'How should feat/x land? It is behind origin/main.'
+
+  const STILL_APPROVING = [
+    'Merge it to catch up to main first',
+    'Merge it up to main first',
+    'Merge the changes made to main first',
+    'Merge the changes that went into main',
+    'Merge the main-branch changes first',
+    'Merge the default-branch changes first',
+    'Merge the latest mainline first',
+    'Merge the latest changes first',
+    'Merge the upstream changes first',
+    'Merge the base branch first',
+    'Merge origin first',
+  ]
+
+  test('a merge label outside the landing shapes approves no merge, though a typed request would read it as a merge', () => {
     for (const label of [
+      ...STILL_APPROVING,
       'Merge main.',
-      'Merge origin/main.',
+      'Merge it from origin/main.',
       'Merge the latest main first',
       'Merge latest main first',
       'Merge the main branch first',
       'Merge the default branch first',
-      'Merge in the newest origin/main before landing',
+      'Merge the newest origin/main in',
       'Merge the newest origin/main first',
       'Merge the latest origin/main',
       'Merge the newest main.',
@@ -477,30 +498,88 @@ describe('AC2: a commit question approves nothing, and its labels never approve 
       'Merge it with main first',
       'Merge it with the default branch first',
       'Merge it into main with the latest main',
+      'Merge master first',
+      'Merge the latest trunk first',
+      'Merge locally on main',
+      'Merge to local main',
+      'Merge locally and push main',
+      'Merge it into the main branch',
+      'Merge locally locally',
     ]) {
-      expect([label, answeredOf(question(asked, [label, 'Leave it']), label, refs)]).toEqual([label, undefined])
-      expect([label, answeredOf(question(asked, [label, 'Leave it']), label)]).toEqual([label, undefined])
+      expect([label, requestedOf(label)]).toEqual([label, expect.arrayContaining(['merge'])])
+      expect([label, answeredOf(question(BEHIND, [label, 'Leave it']), label, SYNC_REFS)]).toEqual([label, undefined])
+      expect([label, answeredOf(question(BEHIND, [label, 'Leave it']), label)]).toEqual([label, undefined])
     }
   })
 
-  test('a label that names the default branch only as the place the merge goes still approves the merge, and one that names a remote target keeps its answer', () => {
-    const refs = 'refs/heads/main\nrefs/heads/feat/x\nrefs/remotes/origin/main\nrefs/remotes/origin/feat/x'
-    const asked = 'How should feat/x land? It is behind origin/main.'
-    expect(answeredOf(question(asked, ['Merge feat/x into main locally', 'Leave it']), 'Merge feat/x into main locally', refs)).toBe('merge')
+  test('every sync, pull request and declining label approves no merge on a landing question, with and without the branch list', () => {
+    for (const label of [
+      'Merge origin/main into it',
+      'Merge main into it',
+      'Merge origin/main into feat/x',
+      'Merge main into the branch',
+      'I merge main into feat/x first',
+      'Merge upstream/master into this branch',
+      'Merge origin/main first',
+      'Merge origin/main.',
+      'Merge in the newest origin/main before landing',
+      'Merge into origin/main',
+      'Merge main',
+      'Merge upstream/master',
+      'Merge `origin/main`',
+      'Open a PR',
+      'Open a pull request',
+      'Open a PR for feat/x',
+      'Merge it through a PR',
+      'Merge it through a pull-request',
+      'I merge via pull-request',
+      'Merge feat/x in a pull request',
+      'Merge feat/x PR-based',
+      'PR-based merge',
+      'Merge PR-based',
+      'Squash and merge on GitHub',
+      "Don't merge yet",
+      'Skip the merge',
+      'Cancel the merge',
+      'Avoid merging',
+      'Merge locally?',
+      'Leave it',
+    ]) {
+      expect([label, answeredOf(question(BEHIND, [label, 'Leave it']), label, SYNC_REFS)]).toEqual([label, undefined])
+      expect([label, answeredOf(question(BEHIND, [label, 'Leave it']), label)]).toEqual([label, undefined])
+    }
+  })
+
+  test('a bare merge of the landing branch, to the default branch and locally or not, approves the merge', () => {
     for (const label of [
       'Merge locally',
+      'Merge it',
+      'Merge',
+      'Merge this',
+      'Merge the branch',
       'Merge it into main',
       'Merge into main',
       'Merge into main.',
+      'Merge to main',
+      'Merge it onto main',
+      'Merge into master',
+      'Merge into trunk',
       'Merge locally into the default branch',
       'I merge it into main locally',
-      'Merge it onto main',
-      'Merge to main',
+      'I merge locally into main',
+      'Merge locally (Recommended)',
     ]) {
-      expect([label, answeredOf(question(asked, [label, 'Leave it']), label, refs)]).toEqual([label, 'merge'])
-      expect([label, answeredOf(question(asked, [label, 'Leave it']), label)]).toEqual([label, 'merge'])
+      expect([label, answeredOf(question(BEHIND, [label, 'Leave it']), label, SYNC_REFS)]).toEqual([label, 'merge'])
+      expect([label, answeredOf(question(BEHIND, [label, 'Leave it']), label)]).toEqual([label, 'merge'])
     }
-    expect(answeredOf(question(asked, ['Merge into origin/main', 'Leave it']), 'Merge into origin/main', refs)).toBeUndefined()
+    for (const label of ['Merge feat/x into main locally', 'I merge feat/x into main locally', 'Merge feat/x locally', 'Merge `feat/x` into main']) {
+      expect([label, answeredOf(question(BEHIND, [label, 'Leave it']), label, SYNC_REFS)]).toEqual([label, 'merge'])
+      expect([label, answeredOf(question(BEHIND, [label, 'Leave it']), label)]).toEqual([label, undefined])
+      expect([label, answeredOf(question('How should this land?', [label, 'Leave it']), label, SYNC_REFS)]).toEqual([label, undefined])
+    }
+    const named = question('batch-review-prs is committed. How should it land?', ['I merge batch-review-prs into main locally', 'Leave it'])
+    expect(answeredOf(named, 'I merge batch-review-prs into main locally', 'refs/heads/main\nrefs/heads/batch-review-prs')).toBe('merge')
+    expect(answeredOf(named, 'I merge batch-review-prs into main locally')).toBeUndefined()
   })
 })
 
@@ -565,6 +644,11 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
       'Merge the default branch first',
       'Merge in the newest origin/main before landing',
       'Merge the newest origin/main first',
+      'Merge it to catch up to main first',
+      'Merge the main-branch changes first',
+      'Merge the latest changes first',
+      'Merge the upstream changes first',
+      'Merge origin first',
     ]) {
       await pick($, b, label, [question(asked, [label, 'Open a pull request'])])
       expect([label, await bash($, b, 'git merge feat/x')]).toEqual([label, expect.stringMatching(DECLINED.merge)])

@@ -1875,15 +1875,10 @@ export function namedActionsOf(question: Question): Set<'push' | 'merge' | 'rele
 }
 
 const LANDING_WORD = /\bland(s|ing)?\b/
-const PULL_REQUEST_WORD = /\b(prs?|pull[ -]requests?)\b/i
-const SPEAKER = /^\s*i\s+/i
 
 const isLandingQuestion = (question: Question): boolean => LANDING_WORD.test(spokenOf(question))
 
 export const asksLanding = (questions: unknown): boolean => Array.isArray(questions) && (questions as Question[]).some(isLandingQuestion)
-
-const NAME_TOKEN = /[A-Za-z0-9]+(?:[-_./][A-Za-z0-9]+)+/g
-const PULL_REQUEST_NAME = /^pull-requests?$/i
 
 const NO_BRANCHES: ReadonlySet<string> = new Set()
 
@@ -1900,21 +1895,18 @@ export const branchesOf = (refs: string | undefined): ReadonlySet<string> =>
 const isBranchNamedIn = (text: string, name: string, branches: ReadonlySet<string>): boolean =>
   branches.has(name) && new RegExp(`(?<![A-Za-z0-9_./-])${escapedPattern(name)}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`).test(text)
 
-const unnamedOf = (question: Question, label: string, branches: ReadonlySet<string>): string => {
+const LANDING_LABEL =
+  /^(?:i\s+)?merge(?:\s+(it|this|the\s+branch|`[a-z0-9_./-]+`|[a-z0-9_./-]*[a-z0-9_/-]))??(\s+locally)?(?:\s+(?:into|onto|to)\s+(?:main|master|trunk|the\s+default\s+branch))?(\s+locally)?\.?(?:\s+\(recommended\))?$/
+const BARE_OBJECT = /^(it|this|the\s+branch)$/
+const DEFAULT_NAME = /^(?:[a-z0-9_.-]+\/)?(?:main|master|trunk)$/
+
+const isLandingLabel = (question: Question, label: string, branches: ReadonlySet<string>): boolean => {
+  const shape = LANDING_LABEL.exec(label.trim().toLowerCase())
+  if (shape === null || (shape[2] !== undefined && shape[3] !== undefined)) return false
+  const object = shape[1]?.replace(/`/g, '')
+  if (object === undefined || BARE_OBJECT.test(object)) return true
   const asked = `${textOf(question?.question)} ${textOf(question?.header)}`.toLowerCase().replace(/[`"'“”]/g, ' ')
-  return label.replace(NAME_TOKEN, name => (!PULL_REQUEST_NAME.test(name) && isBranchNamedIn(asked, name.toLowerCase(), branches) ? ' ' : name))
-}
-
-const DEFAULT_TARGET = /^(main|master|trunk|default)$/
-const DEFAULT_NAME = /(?<![a-z0-9_./-])(?:[a-z0-9_.-]+\/)?(?:main|master|trunk)(?![a-z0-9_/-]|\.[a-z0-9_])|\bdefault\s+branch\b/g
-const MERGE_DESTINATION = /\b(?:into|onto|to)\s+(?:the\s+)?$/
-const INTO_TARGET = /\binto\s+(?:the\s+)?([a-z0-9_./-]+)/
-
-const isSyncLabel = (label: string): boolean => {
-  const text = label.toLowerCase().replace(/[`"'“”]/g, ' ')
-  const target = INTO_TARGET.exec(text)?.[1]?.replace(/\.+$/, '')
-  const namesDefaultElsewhere = [...text.matchAll(DEFAULT_NAME)].some(found => !MERGE_DESTINATION.test(text.slice(0, found.index)))
-  return namesDefaultElsewhere || (target !== undefined && !DEFAULT_TARGET.test(target))
+  return !DEFAULT_NAME.test(object) && isBranchNamedIn(asked, object, branches)
 }
 
 const isCommitQuestion = (question: Question): boolean => labelsOf(question).some(label => COMMIT_OPTION.test(label) || requestedOf(label).includes('commit'))
@@ -1923,11 +1915,8 @@ export function approvalOf(question: Question, label: string, branches: Readonly
   const actions = requestedOf(label)
   if (isCommitQuestion(question)) return undefined
   const named = namedActionsOf(question)
-  const isLanding = isLandingQuestion(question)
-  const unnamed = isLanding ? unnamedOf(question, label, branches) : label
-  const isPullRequest = isLanding && PULL_REQUEST_WORD.test(unnamed)
-  const merges = isLanding ? requestedOf(unnamed.replace(SPEAKER, '')).includes('merge') && !isSyncLabel(label) : actions.includes('merge') && named.has('merge')
-  if (!isPullRequest && merges) return 'merge'
+  const merges = isLandingQuestion(question) ? isLandingLabel(question, label, branches) : actions.includes('merge') && named.has('merge')
+  if (merges) return 'merge'
   return actions.includes('push') && named.has('push') ? 'push' : undefined
 }
 

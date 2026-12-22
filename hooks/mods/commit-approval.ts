@@ -66,7 +66,9 @@ export const MERGE_ASK_REFUSAL =
   'commit has landed, ask him in an ' +
   'AskUserQuestion call of its own how the branch lands, name the branch, and ' +
   'recommend a pull request. A local merge pick approves one merge of the ' +
-  'branch its question named. A pull request pick approves no merge. A prompt ' +
+  'branch its question named. Label that option "Merge it into main locally", ' +
+  'because a label of another wording approves no merge. ' +
+  'A pull request pick approves no merge. A prompt ' +
   'of his own that asks for the merge approves it too, for the turn it opened.'
 
 export const MERGE_TARGET_REFUSAL =

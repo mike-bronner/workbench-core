@@ -43,6 +43,7 @@ import { PLAIN_REFUSAL, SUBAGENT_REFUSAL } from '../hooks/mods/commit-guard'
 import type { Bench } from './bench'
 import { ASKS as DECLINED, HOME, PERSON, asks, bench, exactly, start } from './bench'
 import { hiddenCommandRefusal } from '../hooks/mods/guards'
+import { RULES } from '../hooks/mods/prompt-rules'
 import { parseShell } from '../hooks/mods/shell'
 import { CAUGHT, LET_THROUGH } from './commit-corpus'
 import { FED_GH } from './commit-guard-cases'
@@ -601,6 +602,15 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
     expect(MERGE_ASK_REFUSAL).not.toContain('push of the branch')
     expect(MERGE_ASK_REFUSAL).toContain('A commit, a push or a push approval approves no merge.')
     expect(MERGE_ASK_REFUSAL).toContain('A pull request pick approves no merge.')
+  })
+
+  test('the merge refusal and the rules name one landing label, and that label approves the merge on a landing question', () => {
+    const label = 'Merge it into main locally'
+    expect(MERGE_ASK_REFUSAL).toContain(`Label that option "${label}"`)
+    expect(RULES).toContain(`Label the local merge option "${label}"`)
+    const landing = question('How should feat/x land on main?', ['Open a pull request', label])
+    expect(pickOf([landing], { answers: { [landing.question]: label } }, branchesOf('refs/heads/main\nrefs/heads/feat/x'))).toBe('merge')
+    expect(pickOf([landing], { answers: { [landing.question]: label } })).toBe('merge')
   })
 
   test('a local merge pick on the landing question runs that one merge of the named branch with no second question', async ($, on) => {

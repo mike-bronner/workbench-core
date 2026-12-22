@@ -291,6 +291,7 @@ import {
   withMode,
 } from './mods/orchestrator'
 import { denyOf as dispatchDenyOf, hintOf as dispatchHintOf, unitHintOf } from './mods/dispatch'
+import type { LedgerHold } from './mods/project-scope'
 import { isInScope, isWorkType, outsideDenyOf, unreadableDenyOf, workdirPathsOf } from './mods/project-scope'
 import { REMIND_STORE_KEY, hasDotPart, isInRoots, isWholeFileWrite, reminderOf, remindedOf, splitTarget, targetOf } from './mods/delegation'
 import {
@@ -1882,8 +1883,8 @@ async function cdLineClears($: EngineInterface, line: string, parse: WorkbenchSh
 const scopeRootsOf = async ($: EngineInterface): Promise<{ project: Fact; roots: string[]; fields: string[][] }> =>
   scopeRootsOfHost(factHostOf($), await $.session.id(), await $.session.root())
 
-async function repoOf($: EngineInterface, dir: string): Promise<{ top: string; common: string } | undefined> {
-  const { exitCode, stdout } = await $.process.run(['git', '-C', dir, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { timeoutMs: 10_000 })
+async function repoOf($: EngineInterface, dir: string, isQuiet = false): Promise<{ top: string; common: string } | undefined> {
+  const { exitCode, stdout } = await $.process.run(['git', '-C', dir, ...(isQuiet ? ['-c', HOOKS_OFF] : []), 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { timeoutMs: 10_000 })
   const [top = '', common = ''] = stdout.split('\n')
   if (exitCode !== 0 || !top.startsWith('/') || !common.startsWith('/')) return undefined
   const real = await answerFact($, dirKey(common))
@@ -1922,15 +1923,45 @@ async function projectScopeOf($: EngineInterface, e: { prompt?: unknown; subagen
     const found = await physicalWorkdir($, workdir)
     if (found === undefined) return projectDenyOf(repo.top, undefined)
     if (isInScope(found.path, [project, repo.top, ...roots])) continue
-    const target = await repoOf($, found.existing)
+    const target = await repoOf($, found.existing, true)
     if (target?.common === repo.common) continue
-    return projectDenyOf(repo.top, { workdir, target: target?.top ?? found.path })
+    const hold = await ledgerHoldOf($, found.path, home)
+    if (hold === 'granted') continue
+    return projectDenyOf(repo.top, { workdir, target: target?.top ?? found.path, hold })
   }
   return undefined
 }
 
-const projectDenyOf = (project: string, outside: { workdir: string; target: string } | undefined): string =>
-  outside === undefined ? unreadableDenyOf(project) : outsideDenyOf(project, outside.workdir, outside.target)
+const projectDenyOf = (project: string, outside: { workdir: string; target: string; hold: LedgerHold } | undefined): string =>
+  outside === undefined ? unreadableDenyOf(project) : outsideDenyOf(project, outside.workdir, outside.target, outside.hold)
+
+async function ledgerHoldOf($: EngineInterface, path: string, home: string | undefined): Promise<'granted' | LedgerHold> {
+  if (!home?.startsWith('/')) return { kind: 'none' }
+  const read = await ledgerRead($, ledgerPathOf(home))
+  if ('corrupt' in read) return { kind: 'unreadable' }
+  const held: LedgerEntry[] = []
+  for (const entry of read.entries) {
+    if (entry.worktree === null || !isOutsideForm(entry) || !isUnitForm(entry, home, entry.project)) continue
+    const real = await answerFact($, dirKey(entry.worktree))
+    if (isInScope(path, real === null ? [entry.worktree] : [entry.worktree, real])) held.push(entry)
+  }
+  const session = await $.session.id()
+  const own = held.filter(entry => entry.session === session)
+  for (const entry of own) if (await isLiveOutsideTree($, home, entry)) return 'granted'
+  const other = held.find(entry => entry.session !== session)
+  if (other !== undefined) return { kind: 'other', session: other.session, worktree: other.worktree as string }
+  const [stale] = own
+  return stale === undefined ? { kind: 'none' } : { kind: 'stale', worktree: stale.worktree as string, clone: stale.project }
+}
+
+async function isLiveOutsideTree($: EngineInterface, home: string, entry: LedgerEntry): Promise<boolean> {
+  const real = await answerFact($, dirKey(entry.worktree as string))
+  const root = await answerFact($, dirKey(rootOf(home, entry.project)))
+  if (real === null || root === null || real !== `${root}/${entry.unit}`) return false
+  if ((await rootProblemOf($, home, entry.project)) !== undefined || (await cloneProblemOf($, entry.project)) !== undefined) return false
+  const [tree, clone] = [await repoOf($, real, true), await repoOf($, entry.project, true)]
+  return tree !== undefined && clone !== undefined && tree.top === real && tree.common === clone.common
+}
 
 // The database guard reads a fact only for a SQL file a client is fed, so an
 // ordinary line asks for none.

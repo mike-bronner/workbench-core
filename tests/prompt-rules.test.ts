@@ -652,12 +652,16 @@ describe('the working rule on one project per session', () => {
     expect(RULES).toContain('Work for another project goes to that project\'s session. Do not dispatch an agent into it, and do not edit it.')
     expect(RULES).toContain('send it the finding and the acceptance criteria with `SendMessage`, as `/workbench-core:cross-session-messaging` describes. When no session for that project is live, ask the user.')
     expect(RULES).toContain('`Explore` and `Plan` only read, so they may still read other projects.')
+    expect(RULES).toContain(
+      '- The one exception is a worktree of another local clone that this session added through the provisioning ledger, such as for a pull request review. The main session may dispatch an agent of any type into it while the tree is live. It may not dispatch into the clone itself, or into a worktree another session recorded.',
+    )
   })
 
   test('the gates table lists the project scope guard', () => {
     const row = RULES.split('\n').find(line => line.startsWith('| Project scope guard |')) ?? ''
     expect(row).toContain('any type but `Explore` and `Plan`')
     expect(row).toContain('inside this project, a git worktree of its repository, or a scratch root')
+    expect(row).toContain('The one exception is a live worktree of another local clone that this session recorded itself in the provisioning ledger.')
   })
 
   test('no rule refuses a test run, and the full suite runs once at the end, by Holmes, before one push', () => {

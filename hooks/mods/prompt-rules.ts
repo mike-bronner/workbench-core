@@ -60,7 +60,7 @@ These hooks guard every session. Each deny explains its own way through, so read
 |---|---|
 | Delegation gate | Whole-file work belongs in a sub-agent. It never denies: a main-agent \`Write\` or \`NotebookEdit\` goes ahead with a reminder, once per session. Plans and scratch roots draw none. The user's \`/orchestrator off\` silences it. |
 | Agent dispatch gate | A main-agent \`Agent\` dispatch must carry the six-slot brief. |
-| Project scope guard | A main-agent \`Agent\` dispatch of any type but \`Explore\` and \`Plan\` must name a \`Workdir:\` inside this project, a git worktree of its repository, or a scratch root. |
+| Project scope guard | A main-agent \`Agent\` dispatch of any type but \`Explore\` and \`Plan\` must name a \`Workdir:\` inside this project, a git worktree of its repository, or a scratch root. The one exception is a live worktree of another local clone that this session recorded itself in the provisioning ledger. |
 | Destructive scope guard | The destructive commands below run only when every target resolves inside the project, one of its worktrees under \`~/Developer/worktrees/<project>\`, or a scratch root. |
 | Destructive database guard | Database resets, drops, and destructive SQL are refused. |
 | Provisioning guard | Only the main session creates a unit's worktree, under \`~/Developer/worktrees/<project>/<unit>\` with \`git worktree add -b\`, and its test database, \`wt_<project>_<unit>_testing\` of at most fifty-five characters. The guard records each in a ledger, and only what the ledger recorded may be removed. The main session may also create a worktree from another local clone, with \`git -C <absolute path of the clone's main checkout>\`, under \`~/Developer/worktrees/<that clone's folder name>/<unit>\`, with no test database. A worktree line may carry exactly \`-c core.hooksPath=/dev/null\`. The main session tears down its own units once their work lands, as the rules below say. Sub-agents provision nothing. |
@@ -95,6 +95,7 @@ Every guard refuses a Bash line whose command it cannot name: a command name fro
 - A session works only for its own project, the repository it started in. That project's live session owns its context, its work in progress, its review and its commits.
 - Work for another project goes to that project's session. Do not dispatch an agent into it, and do not edit it. Run \`ListAgents\`, find the session named after that project, and send it the finding and the acceptance criteria with \`SendMessage\`, as \`/workbench-core:cross-session-messaging\` describes. When no session for that project is live, ask the user.
 - \`Explore\` and \`Plan\` only read, so they may still read other projects.
+- The one exception is a worktree of another local clone that this session added through the provisioning ledger, such as for a pull request review. The main session may dispatch an agent of any type into it while the tree is live. It may not dispatch into the clone itself, or into a worktree another session recorded.
 
 ## Commits and code comments
 

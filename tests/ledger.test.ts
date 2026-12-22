@@ -1372,6 +1372,7 @@ describe('a unit of another local clone: the add', () => {
       ])
       const note = answer.context.join('\n')
       expect(note).toContain(`recorded the worktree ${OUT_TREE} on the branch review/1, for the clone ${CLONE}.`)
+      expect(note).toContain(`The main session may dispatch an agent of any type into it, with ${OUT_TREE} as the brief's Workdir.`)
       expect(note).toContain(`${OUT_GIT} worktree remove ${OUT_TREE}, then ${OUT_GIT} branch -D review/1.`)
       expect(note).not.toMatch(/createdb|database/i)
     })

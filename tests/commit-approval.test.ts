@@ -365,6 +365,37 @@ describe('AC2: a commit question approves nothing, and its labels never approve 
     expect(pickOf([PUSH_QUESTION], undefined)).toBeUndefined()
     expect(pickOf(undefined, { answers: { [PUSH_QUESTION.question]: 'Push' } })).toBeUndefined()
   })
+
+  const answeredOf = (q: ReturnType<typeof question>, label: string) => pickOf([q], { answers: { [q.question]: label } })
+
+  test('on a landing question that says the same pull request word, a label built on it approves no merge', () => {
+    for (const word of ['PR-based', 'GitHub-PR', 'draft-PR', 'PR-flow', 'PR-12', 'pull-request-based', 'pr-based', 'github-pr']) {
+      for (const asked of [`How should fix/x land on main: ${word}, or a local merge?`, `How should the branch fix/x land, ${word} or locally?`, `How should fix/x land on main, as a \`${word}\` or locally?`]) {
+        expect([asked, answeredOf(question(asked, ['Merge locally', 'Leave it']), 'Merge locally')]).toEqual([asked, 'merge'])
+        for (const label of [`${word} merge`, `Merge it with a ${word}`, `Merge it as ${word}`, `I merge fix/x through a ${word}`])
+          expect([asked, label, answeredOf(question(asked, [label, 'Leave it']), label)]).toEqual([asked, label, undefined])
+      }
+      const headed = { ...question('How should fix/x go into main?', [`${word} merge`, 'Leave it']), header: `Landing, ${word}` }
+      expect([word, answeredOf(headed, `${word} merge`)]).toEqual([word, undefined])
+    }
+  })
+
+  test("a label that names the question's own branch approves the local merge, wherever the question names it as the branch", () => {
+    for (const branch of ['batch-review-prs', 'fix/pr-template', 'fix/pr', 'pr-12', 'feat/pull-request', 'review_prs']) {
+      for (const asked of [
+        `How should ${branch} land on main?`,
+        `How should ${branch} land on main: as a PR, or a local merge?`,
+        `Landing ${branch}: a pull request or a local merge?`,
+        `How should we land ${branch} on main?`,
+        `How should the branch "${branch}" land on main?`,
+      ]) {
+        for (const local of [`I merge ${branch} into main locally`, `Merge ${branch} locally`])
+          expect([asked, local, answeredOf(question(asked, [local, 'Leave it']), local)]).toEqual([asked, local, 'merge'])
+        for (const label of [`Open a PR for ${branch}`, `Merge ${branch} through a PR`, `Merge ${branch} in a pull-request`])
+          expect([asked, label, answeredOf(question(asked, [label, 'Leave it']), label)]).toEqual([asked, label, undefined])
+      }
+    }
+  })
 })
 
 describe('AC3: a commit approves no push and no merge, and each gets its own', () => {

@@ -1883,9 +1883,14 @@ const isLandingQuestion = (question: Question): boolean => LANDING_WORD.test(spo
 const NAME_TOKEN = /[A-Za-z0-9]+(?:[-_./][A-Za-z0-9]+)+/g
 const PULL_REQUEST_NAME = /^pull-requests?$/i
 
+const isBranchNamedIn = (text: string, name: string): boolean => {
+  const at = escapedPattern(name)
+  return new RegExp(`\\b(?:branch(?:es)?|land(?:s|ing)?)\\s+${at}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])|(?<![A-Za-z0-9_.-])${at}\\s+land(?:s|ing)?\\b`).test(text)
+}
+
 const unnamedOf = (question: Question, label: string): string => {
-  const asked = `${textOf(question?.question)} ${textOf(question?.header)}`.toLowerCase()
-  return label.replace(NAME_TOKEN, name => (!PULL_REQUEST_NAME.test(name) && isNamedIn(asked, name.toLowerCase()) ? ' ' : name))
+  const asked = `${textOf(question?.question)} ${textOf(question?.header)}`.toLowerCase().replace(/[`"'“”]/g, ' ')
+  return label.replace(NAME_TOKEN, name => (!PULL_REQUEST_NAME.test(name) && isBranchNamedIn(asked, name.toLowerCase()) ? ' ' : name))
 }
 
 const isCommitQuestion = (question: Question): boolean => labelsOf(question).some(label => COMMIT_OPTION.test(label) || requestedOf(label).includes('commit'))

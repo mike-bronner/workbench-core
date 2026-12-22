@@ -374,6 +374,14 @@ describe("a worktree of another clone that this session's ledger entry records",
   const STALE: [string, World][] = [
     ['a removed tree', { dirs: { [TREE]: null } }],
     ['a tree swapped for a link', { dirs: { [TREE]: '/elsewhere/pr-1' } }],
+    ['a tree swapped for a link to the clone itself', { dirs: { [TREE]: CLONE } }],
+    [
+      'a tree swapped for a link to another worktree of the clone',
+      {
+        repos: { ...OUT_REPOS, '/src/review-2': { top: '/src/review-2', common: `${CLONE}/.git`, gitDir: `${CLONE}/.git/worktrees/review-2` } },
+        dirs: { [TREE]: '/src/review-2', '/src/review-2': '/src/review-2' },
+      },
+    ],
     ['a folder git reads as no tree', { repos: { ...OUT_REPOS, [TREE]: undefined } }],
     ['a tree of another repository', { repos: { ...OUT_REPOS, [TREE]: { top: TREE, common: '/other/.git' } } }],
     ['a folder inside another checkout', { repos: { ...OUT_REPOS, [TREE]: { top: OUT_ROOT, common: `${CLONE}/.git` } } }],

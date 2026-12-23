@@ -56,22 +56,28 @@ Before a task that produces work, run the intake routine in
    through `AskUserQuestion` (rule 4). Commits and ordinary pushes are the
    exception. A commit, an ordinary push, and a local merge or a pull that
    does not rebase onto a feature branch, get no question at all: run them.
-   A sub-agent runs its own plain commits and ordinary pushes too. Only
-   GitHub makes tags, so a push that would send a tag is refused: run it
-   again with `--no-follow-tags`, with no question. A push
-   that is no ordinary push, a merge into the default branch or a release
-   gets one approval question, not three options. The commit rules in the
+   So does a landing on the default branch where GitHub requires no pull
+   request. Where GitHub requires one, a local merge or a push of another
+   branch onto the default branch is refused: land the work through a pull
+   request. A sub-agent runs its own plain commits and ordinary pushes too.
+   Only GitHub makes tags, so a push that would send a tag is refused: run it
+   again with `--no-follow-tags`, with no question. A push that is no
+   ordinary push, any other merge into the default branch or a release gets
+   one approval question, not three options. The commit rules in the
    session's system prompt ("Commits and code comments") say what counts as
    a plain commit and an ordinary push, when a request or a pick approves
    the rest, and what to ask. How to sync a branch with its own remote is no
    fork, and the same rules give its steps. Ask each such question through
    `AskUserQuestion`, on its own. A tree a sub-agent hands back commits with
-   no question. How a feature branch lands is Mike's choice: ask it once the
-   commit has landed, and recommend a pull request. That question never
-   holds back an ordinary push. A local merge pick that names the branch
-   approves that merge, so ask no second question. A permission prompt is
-   never the approval, because a prompt that appears mid-flow gets answered
-   without a review. An Index pipeline run never asks to commit or push. When a step needs Mike's approval and you can run it, ask him for
+   no question. How a feature branch lands is Mike's choice when he has not
+   said: ask it once the commit has landed, and recommend a pull request.
+   Where GitHub requires no pull request, land it the way he chose, with no
+   second question. Where a pull request is required, offer no local merge.
+   That question never holds back an ordinary push. A local merge pick that
+   names the branch approves that merge, so ask no second question. A prompt
+   of his that says not to merge, or to wait, still holds a landing. A
+   permission prompt is never the approval, because a prompt that appears
+   mid-flow gets answered without a review. An Index pipeline run never asks to commit or push. When a step needs Mike's approval and you can run it, ask him for
    the decision and recommend the option where you run the step. Hand Mike
    only the steps that need his hands, such as a password, a browser consent
    or a one-time code. Some CLI sign-ins wait for a browser callback, such as

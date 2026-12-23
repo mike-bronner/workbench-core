@@ -112,7 +112,9 @@ and Watson commits, pushes branches, and opens PRs. The ask list here carries
 five merge rules: `Bash(gh pr merge:*)`, `Bash(gh * pr merge *)`,
 `Bash(gh * pr merge)`, `Bash(gh api *pulls/*/merge*)` and
 `Bash(gh api *repos/*/merges*)`. In Mike's session, workbench-core's
-`PermissionRequest` hook answers their prompt for each merge line he approved.
+`PermissionRequest` hook answers their prompt for each merge line he approved,
+and for a pull request merge into a repository where GitHub requires no pull
+request on the default branch, but not for `--admin` or `--auto`.
 In the pipeline, dev-team's `pipeline-scope.sh` hook answers it, for `git`,
 `rm`, and `rmdir` only. The list carries **no rule** for `git commit` or
 `git push`, because a plain commit and an ordinary push run with no question in

@@ -674,6 +674,17 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
     expect(MERGE_ASK_REFUSAL).toContain('A pull request pick approves no merge.')
   })
 
+  test('each merge refusal a session can still ask about names why the merge is not free and keeps the local merge out where a pull request is required', () => {
+    const cause = 'GitHub requires a pull request for that branch, or the gate could not read its rules for this line'
+    expect(MERGE_ASK_REFUSAL).toContain(`${cause}, so the merge needs his approval.`)
+    expect(MERGE_ASK_REFUSAL).toContain('Where GitHub requires no pull request, such a merge runs with no question.')
+    expect(MERGE_ASK_REFUSAL).toContain('Where GitHub requires a pull request, offer no local merge.')
+    const ask = askRefusalOf(['merge'], { command: 'gh pr merge 12' })
+    expect(ask).toContain(`The merge needs his pick because ${cause}.`)
+    expect(ask).toContain('Where GitHub requires a pull request, offer no local merge.')
+    expect(TURN_MERGE_REFUSAL.deny).toContain('A merge into a repository where GitHub requires no pull request runs here with no pick')
+  })
+
   test('the merge refusal and the rules name one landing label, and that label approves the merge on a landing question', () => {
     const label = 'Merge it into main locally'
     expect(MERGE_ASK_REFUSAL).toContain(`Label that option "${label}"`)

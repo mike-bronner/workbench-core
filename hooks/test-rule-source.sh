@@ -85,9 +85,14 @@ has "rule 6 asks each approval alone"               'Ask each such question thro
 has "rule 6 runs a commit, an ordinary push and a feature-branch merge with no question" 'A commit, an ordinary push, and a local merge or a pull that does not rebase onto a feature branch, get no question at all: run them'
 has "rule 6 lets a sub-agent commit and push plainly" 'A sub-agent runs its own plain commits and ordinary pushes too\.'
 has "rule 6 sends no tag from a push" 'Only GitHub makes tags, so a push that would send a tag is refused: run it again with `--no-follow-tags`, with no question'
-has "rule 6 asks only about a push that is no ordinary push" 'A push that is no ordinary push, a merge into the default branch or a release gets one approval question'
+has "rule 6 frees a landing where no pull request is required" 'So does a landing on the default branch where GitHub requires no pull request\.'
+has "rule 6 refuses a local landing where a pull request is required" 'Where GitHub requires one, a local merge or a push of another branch onto the default branch is refused: land the work through a pull request'
+has "rule 6 asks only about a push that is no ordinary push" 'A push that is no ordinary push, any other merge into the default branch or a release gets one approval question'
 has "rule 6 commits a sub-agent's tree with no question" 'A tree a sub-agent hands back commits with no question\.'
-has "rule 6 asks how a feature branch lands" "How a feature branch lands is Mike's choice: ask it once the commit has landed, and recommend a pull request"
+has "rule 6 asks how a feature branch lands" "How a feature branch lands is Mike's choice when he has not said: ask it once the commit has landed, and recommend a pull request"
+has "rule 6 lands a chosen route with no second question" 'Where GitHub requires no pull request, land it the way he chose, with no second question'
+has "rule 6 offers no local merge where a pull request is required" 'Where a pull request is required, offer no local merge'
+has "rule 6 holds a landing Mike said to hold" 'A prompt of his that says not to merge, or to wait, still holds a landing'
 has "rule 6 never holds a push back for the landing" 'That question never holds back an ordinary push'
 has "rule 6 runs a picked local merge with no second question" 'A local merge pick that names the branch approves that merge, so ask no second question'
 has "rule 6 never takes a prompt as the approval"    'A permission prompt is never the approval, because a prompt that appears mid-flow gets answered without a review'
@@ -442,11 +447,11 @@ for source in "$ROOT/README.md" "$ROOT/hooks/mods/prompt-rules.ts"; do
   else
     no "${source#"$ROOT"/} says a branch syncs with its own remote by fetch --all, pull and push, never a rebase or a hand-run merge" "no statement of the three sync steps, the no-question rule, the rebase and merge ban, or its scope"
   fi
-  if grep -qE 'pull\\?`? that does not rebase runs with no question on a feature branch, and on the default branch only when it is the catch-up' "$source" \
+  if grep -qE 'pull\\?`? that does not rebase runs with no question on a feature branch, and on the default branch when the repository is direct or when it is the catch-up' "$source" \
     && ! grep -qE 'The fetch and the pull run with no question|\\?`git pull\\?` runs with no question on a feature branch' "$source"; then
-    ok "${source#"$ROOT"/} frees only a sync pull that does not rebase, and on the default branch only the catch-up"
+    ok "${source#"$ROOT"/} frees only a sync pull that does not rebase, and on the default branch only the catch-up or a landing in a direct repository"
   else
-    no "${source#"$ROOT"/} frees only a sync pull that does not rebase, and on the default branch only the catch-up" "no limit on the free pull, or the old claim that every pull runs with no question"
+    no "${source#"$ROOT"/} frees only a sync pull that does not rebase, and on the default branch only the catch-up or a landing in a direct repository" "no limit on the free pull, or the old claim that every pull runs with no question"
   fi
   if grep -qE "A sub-agent's \\\\?\`git merge\\\\?\` or \\\\?\`git pull\\\\?\` that may make a commit (is refused whatever it merges|gets the commit guard's sub-agent refusal)" "$source"; then
     ok "${source#"$ROOT"/} says a sub-agent's merge that makes a commit is refused whatever it merges"
@@ -461,11 +466,11 @@ else
   no "README.md says a pull that would rebase is never a catch-up" "no statement that a rebasing pull, by option or by config, is no catch-up"
 fi
 if grep -qF "On any branch, such a pull, one whose rebase config the gate cannot read, and one whose directory it cannot place without \\\`--no-rebase\\\` is a history rewrite and asks." "$ROOT/hooks/mods/prompt-rules.ts" \
-  && grep -qF 'One that also merges into the default branch needs a merge pick first and then a pick of its line, each asked alone.' "$ROOT/hooks/mods/prompt-rules.ts" \
+  && grep -qF 'Where the gate cannot read the rules, one that also merges into the default branch needs a merge pick first and then a pick of its line, each asked alone.' "$ROOT/hooks/mods/prompt-rules.ts" \
   && grep -qF '**A pull that would rebase is a history rewrite.**' "$ROOT/README.md" \
   && grep -qF 'A config it cannot read counts as a rebase too' "$ROOT/README.md" \
   && grep -qF 'counts as a rebase unless it carries `--no-rebase`' "$ROOT/README.md" \
-  && grep -qF 'A pull into the default branch that would rebase is never the catch-up, so it asks both the merge and the history rewrite.' "$ROOT/README.md" \
+  && grep -qF 'A pull into the default branch that would rebase is never the catch-up, so where the gate cannot read the rules for that branch it asks both the merge and the history rewrite.' "$ROOT/README.md" \
   && grep -qF 'A unit-landing pull that would rebase asks only the history rewrite.' "$ROOT/README.md" \
   && grep -qF 'a `git pull` that would rebase, in Mike' "$ROOT/README.md" \
   && ! grep -qE 'keeps that question alone|keeps its merge question alone|On a feature branch, a pull that would rebase is a history rewrite' "$ROOT/README.md"; then

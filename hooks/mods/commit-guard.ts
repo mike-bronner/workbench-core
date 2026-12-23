@@ -492,7 +492,7 @@ export const MERGE_REFUSAL = refusal(
 
 export const TURN_MERGE_REFUSAL = refusal(
   'a pull request merge in a turn Mike did not open.',
-  `A peer session, a channel, an SDK host or a plugin opened this turn, so no request of Mike's covers a merge. Here a merge pick Mike makes in AskUserQuestion approves one plain gh pr merge of the pull request its question named, in this repository: the number and at most --merge, --squash, --rebase or --delete-branch, alone on its line, with no -R, URL or cd. Ask him that landing question on its own, naming the pull request, then run that plain line. Otherwise report that the pull request is ready to merge, and stop. Do not look for another route to a merge. ${READS}`,
+  `A peer session, a channel, an SDK host or a plugin opened this turn, so no request of Mike's covers a merge. A merge into a repository where GitHub requires no pull request runs here with no pick, so this one lands where GitHub requires a pull request, or where the gate could not read the rules. Here a merge pick Mike makes in AskUserQuestion approves one plain gh pr merge of the pull request its question named, in this repository: the number and at most --merge, --squash, --rebase or --delete-branch, alone on its line, with no -R, URL or cd. Ask him that landing question on its own, naming the pull request, then run that plain line. Otherwise report that the pull request is ready to merge, and stop. Do not look for another route to a merge. ${READS}`,
 )
 
 export const SCHEDULED_MERGE_REFUSAL = refusal(

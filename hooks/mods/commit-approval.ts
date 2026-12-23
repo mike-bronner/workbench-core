@@ -61,11 +61,15 @@ export const PUSH_REFUSAL =
 
 export const MERGE_ASK_REFUSAL =
   'This merge was refused: Mike has not approved a merge into the default ' +
-  'branch. How a branch lands, a pull request or a local merge, is his ' +
+  'branch. GitHub requires a pull request for that branch, or the gate could not ' +
+  'read its rules for this line, so the merge needs his approval. Where GitHub ' +
+  'requires no pull request, such a merge runs with no question. How a branch lands, ' +
+  'a pull request or a local merge, is his ' +
   'choice. A commit, a push or a push approval approves no merge. Once the ' +
   'commit has landed, ask him in an ' +
   'AskUserQuestion call of its own how the branch lands, name the branch, and ' +
-  'recommend a pull request. A local merge pick approves one merge of the ' +
+  'recommend a pull request. Where GitHub requires a pull request, offer no local ' +
+  'merge. A local merge pick approves one merge of the ' +
   'branch its question named. Label that option "Merge it into main locally", ' +
   'a wording the gate reads as that pick. ' +
   'A pull request pick approves no merge. A prompt ' +
@@ -609,6 +613,8 @@ const LINE_HOW =
 const ASK_HOW: Readonly<Record<Gated, string>> = {
   push: 'Name the push in plain words, such as "Push main to origin?", and offer "Push" and "Not yet". A "Push" pick approves one push of the branch HEAD holds when he picks.',
   merge:
+    'The merge needs his pick because GitHub requires a pull request for that branch, or the gate could not read its rules for this line. ' +
+    'Where GitHub requires a pull request, offer no local merge. ' +
     'Name the pull request number or the branch it merges in plain words, such as "Merge PR 12 into main?", recommend a pull request, and offer "Merge it". ' +
     'For a pull request of another repository, name it as owner/repo#12 or by its URL. ' +
     'A merge pick approves one merge of what its question names. A number written alone means this repository, and one written as owner/repo#12 or a URL means that repository.',

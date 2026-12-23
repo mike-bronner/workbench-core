@@ -122,7 +122,7 @@ import {
 } from './mods/cache-meter'
 import type { Action, ApiWrite, Approval, AskFacts, CatchUp, Gated, Head, Landing, MergeTarget, Merges, PendingRelease, Pick, PullRebase, PushCall, Refs, RequestedCall } from './mods/commit-approval'
 import type { ApiRead, BranchRules } from './mods/branch-rules'
-import { PULL_REQUEST_ROUTE_REFUSAL, classicRulesOf, combinedRulesOf, isReadableBranch, isReadableRepo, rulesBeforeClassicOf } from './mods/branch-rules'
+import { PULL_REQUEST_ROUTE_REFUSAL, RULES_PAGE, classicRulesOf, combinedRulesOf, isReadableBranch, isReadableRepo, rulesBeforeClassicOf } from './mods/branch-rules'
 import {
   AGENT_CONFIG_MERGE_REFUSAL,
   AGENT_MERGE_REFUSAL,
@@ -189,6 +189,8 @@ import {
   mergesOf,
   movesHead,
   switchesHeadOf,
+  changesTargetOf,
+  prMergeTargetsOf,
   pickOf,
   refOf,
   requestedCallsOf,
@@ -1244,27 +1246,35 @@ const ghApiOf = ($: EngineInterface, path: string, extra: readonly string[] = []
     () => undefined,
   )
 
-async function rulesAt($: EngineInterface, repo: string, named: string | undefined): Promise<BranchRules> {
-  if (!isReadableRepo(repo)) return 'unknown'
-  const shown = named === undefined ? await ghApiOf($, `repos/${repo}`, ['--jq', '.default_branch']) : undefined
-  const branch = named ?? (shown?.exitCode === 0 ? shown.stdout.trim() : '')
-  if (!isReadableBranch(branch)) return 'unknown'
-  const [read, rules] = await Promise.all([ghApiOf($, `repos/${repo}/branches/${branch}`), ghApiOf($, `repos/${repo}/rules/branches/${branch}`)])
+const isOtherHost = async ($: EngineInterface): Promise<boolean> => ((await $.env.get('GH_HOST')) ?? '') !== ''
+
+async function rulesAt($: EngineInterface, repo: string, branch: string): Promise<BranchRules> {
+  if (!isReadableRepo(repo) || !isReadableBranch(branch) || (await isOtherHost($))) return 'unknown'
+  const [read, rules] = await Promise.all([ghApiOf($, `repos/${repo}/branches/${branch}`), ghApiOf($, `repos/${repo}/rules/branches/${branch}?per_page=${RULES_PAGE}`)])
   const before = rulesBeforeClassicOf(read, rules)
   return before === 'classic' ? classicRulesOf(await ghApiOf($, `repos/${repo}/branches/${branch}/protection`)) : before
 }
 
-type RulesOf = (repo: string, branch: string | undefined) => Promise<BranchRules>
+async function pullBaseOf($: EngineInterface, repo: string, pr: string): Promise<string | undefined> {
+  if (!isReadableRepo(repo) || !/^\d+$/.test(pr) || (await isOtherHost($))) return undefined
+  const read = await ghApiOf($, `repos/${repo}/pulls/${pr}`, ['--jq', '.base.ref'])
+  const base = read?.exitCode === 0 ? read.stdout.trim() : ''
+  return isReadableBranch(base) ? base : undefined
+}
+
+type RulesOf = (repo: string, branch: string) => Promise<BranchRules>
 
 function rulesReaderOf($: EngineInterface): RulesOf {
   const held = new Map<string, Promise<BranchRules>>()
   return (repo, branch) => {
-    const key = `${repo}\0${branch ?? ''}`
+    const key = `${repo}\0${branch}`
     const rules = held.get(key) ?? rulesAt($, repo, branch).catch((): BranchRules => 'unknown')
     held.set(key, rules)
     return rules
   }
 }
+
+const TRACKING_FORMAT = '--format=%(upstream:remotename) %(upstream:remoteref) %(push:remotename) %(push:remoteref)'
 
 async function dirRulesOf($: EngineInterface, rulesOf: RulesOf, dir: string | undefined): Promise<BranchRules> {
   if (dir === undefined) return 'unknown'
@@ -1276,23 +1286,36 @@ async function dirRulesOf($: EngineInterface, rulesOf: RulesOf, dir: string | un
     return !hasOriginHead && (await gitOut($, dir, ['rev-parse', '--show-toplevel'])) !== undefined ? 'direct' : 'unknown'
   }
   const branch = (await gitOut($, dir, ['symbolic-ref', '-q', 'HEAD']))?.replace(/^refs\/heads\//, '')
-  if (!names.includes('origin') || branch === undefined) return 'unknown'
-  const url = await gitOut($, dir, ['remote', 'get-url', 'origin'])
+  if (branch === undefined) return 'unknown'
+  const tracking = await $.process.run(['git', '-C', dir, 'for-each-ref', TRACKING_FORMAT, `refs/heads/${branch}`], { timeoutMs: 10_000 }).catch(() => undefined)
+  if (tracking === undefined || tracking.exitCode !== 0) return 'unknown'
+  const [upstream = '', upstreamRef = '', push = '', pushRef = ''] = tracking.stdout.replace(/\n+$/, '').split(' ')
+  const named = [[upstream, upstreamRef], [push, pushRef]].filter(([remote]) => remote !== '')
+  const pairs = named.length > 0 ? named : [['origin', `refs/heads/${branch}`]]
   const repo = await pinRemotes($, dir)
-  if (url === undefined || repo === undefined || (await read($, remoteUrls))[remoteKeyOf(repo, 'origin')] !== url) return 'unknown'
-  const slug = originRepoOf(url)
-  return slug === undefined ? 'unknown' : rulesOf(slug, branch)
+  if (repo === undefined) return 'unknown'
+  const pins = await read($, remoteUrls)
+  const all = await Promise.all(
+    pairs.map(async ([remote = '', ref = '']): Promise<BranchRules> => {
+      if (!names.includes(remote) || !ref.startsWith('refs/heads/')) return 'unknown'
+      const url = await gitOut($, dir, ['remote', 'get-url', remote])
+      const pushUrl = await gitOut($, dir, ['remote', 'get-url', '--push', remote])
+      const slug = originRepoOf(url)
+      if (url === undefined || pins[remoteKeyOf(repo, remote)] !== url || pushUrl !== url || slug === undefined) return 'unknown'
+      return rulesOf(slug, ref.slice('refs/heads/'.length))
+    }),
+  )
+  return combinedRulesOf(all)
 }
 
 async function ghRulesOf($: EngineInterface, rulesOf: RulesOf, merges: Merges, line: string): Promise<BranchRules[]> {
-  const bound = await boundMergeTargetsOf($, merges.targets.filter(target => target.isGh), line)
+  const bound = await boundMergeTargetsOf($, prMergeTargetsOf(line), line)
   const missing: BranchRules[] = Array.from({ length: Math.max(0, merges.pr - bound.length) }, () => 'unknown')
   const rules = await Promise.all(
-    bound.map(({ repo, bases }) => {
-      if (typeof repo !== 'string') return 'unknown'
-      if (bases === undefined) return rulesOf(repo, undefined)
-      const [base] = bases
-      return bases.length === 1 && base !== undefined && isReadableBranch(base) ? rulesOf(repo, base) : 'unknown'
+    bound.map(async ({ repo, pr }): Promise<BranchRules> => {
+      if (typeof repo !== 'string' || pr === undefined) return 'unknown'
+      const base = await pullBaseOf($, repo, pr)
+      return base === undefined ? 'unknown' : rulesOf(repo, base)
     }),
   )
   return [...rules, ...missing]
@@ -1310,13 +1333,26 @@ async function pushRulesOf($: EngineInterface, rulesOf: RulesOf, push: PushLandi
   return combinedRulesOf(await Promise.all([...new Set(bases as string[])].map(base => rulesOf(repo, base))))
 }
 
-type DefaultLandings = { locals: readonly (readonly [string | undefined, number])[]; total: number }
+async function landsOtherBranchAt($: EngineInterface, landing: Landing, at: string): Promise<boolean> {
+  if (landing.refs === null || landing.refs.length === 0) return false
+  const branch = (await gitOut($, at, ['symbolic-ref', '-q', 'HEAD']))?.replace(/^refs\/heads\//, '')
+  const upstream = await gitOut($, at, ['rev-parse', '--symbolic-full-name', '@{upstream}'])
+  for (const ref of landing.refs) {
+    if (branch !== undefined && (ref === branch || ref === `refs/heads/${branch}`)) continue
+    if (upstream !== undefined && (await gitOut($, at, ['rev-parse', '--symbolic-full-name', ref])) === upstream) continue
+    return true
+  }
+  return false
+}
+
+type DefaultLandings = { locals: readonly (readonly [string | undefined, number])[]; routed: ReadonlySet<string | undefined>; total: number }
 
 async function landedOf($: EngineInterface, line: string, merges: Merges, pushes: readonly PushLanding[]): Promise<DefaultLandings> {
   const cwd = await $.session.cwd()
+  const placeOf = (dir: string | null): string | undefined => (dir === null ? undefined : dir === '' ? cwd : dir)
   const nets = new Map<string | undefined, number>()
   for (const dir of merges.local) {
-    const at = dir === null ? undefined : dir === '' ? cwd : dir
+    const at = placeOf(dir)
     if (await isMergeIntoDefault($, at)) nets.set(at, (nets.get(at) ?? 0) + 1)
   }
   for (const catchUp of catchUpsOf(line)) {
@@ -1324,31 +1360,38 @@ async function landedOf($: EngineInterface, line: string, merges: Merges, pushes
     if (await isCatchUp($, catchUp)) nets.set(at, (nets.get(at) ?? 0) - 1)
   }
   const locals = [...nets].filter(([, net]) => net > 0)
+  const routed = new Set<string | undefined>()
+  for (const landing of merges.landings) {
+    const at = placeOf(landing.dir)
+    if (at !== undefined && locals.some(([dir]) => dir === at) && (await landsOtherBranchAt($, landing, at))) routed.add(at)
+  }
   const total = merges.pr + locals.reduce((sum, [, net]) => sum + net, 0) + pushes.reduce((sum, push) => sum + push.targets.length, 0)
-  return { locals, total }
+  return { locals, routed, total }
 }
 
 type Freedom = { freed: number; isPullRequestRoute: boolean }
 
 const NO_FREEDOM: Freedom = { freed: 0, isPullRequestRoute: false }
 
+const isUnreadTarget = (line: string): boolean => switchesHeadOf(line) || changesTargetOf(line)
+
 async function freedomOf($: EngineInterface, rulesOf: RulesOf, line: string, merges: Merges, pushes: readonly PushLanding[], landed: DefaultLandings): Promise<Freedom> {
-  if (landed.total === 0 || switchesHeadOf(line)) return NO_FREEDOM
+  if (landed.total === 0 || isUnreadTarget(line)) return NO_FREEDOM
   const gh = await ghRulesOf($, rulesOf, merges, line)
-  const locals = await Promise.all(landed.locals.map(async ([dir, net]) => ({ net, rules: await dirRulesOf($, rulesOf, dir) })))
-  const landings = await Promise.all(pushes.map(async push => ({ net: push.targets.length, rules: await pushRulesOf($, rulesOf, push) })))
+  const locals = await Promise.all(landed.locals.map(async ([dir, net]) => ({ net, rules: await dirRulesOf($, rulesOf, dir), isRouted: landed.routed.has(dir) })))
+  const landings = await Promise.all(pushes.map(async push => ({ net: push.targets.length, rules: await pushRulesOf($, rulesOf, push), isRouted: true })))
   const routed = [...locals, ...landings]
   const freed = [...gh.map(rules => ({ net: 1, rules })), ...routed].reduce((sum, { net, rules }) => sum + (rules === 'direct' ? net : 0), 0)
-  return { freed, isPullRequestRoute: routed.some(({ rules }) => rules === 'pull-request') }
+  return { freed, isPullRequestRoute: routed.some(({ rules, isRouted }) => isRouted && rules === 'pull-request') }
 }
 
 async function outsideFreedomOf($: EngineInterface, rulesOf: RulesOf, line: string, merges: Merges): Promise<BranchRules> {
-  if (switchesHeadOf(line)) return 'unknown'
+  if (isUnreadTarget(line)) return 'unknown'
   const landed = await landedOf($, line, merges, [])
   const cwd = await $.session.cwd()
   const dirs = [...new Set(merges.local.map(dir => (dir === null ? undefined : dir === '' ? cwd : dir)))]
   const rules = new Map(await Promise.all(dirs.map(async dir => [dir, await dirRulesOf($, rulesOf, dir)] as const)))
-  if (landed.locals.some(([dir]) => rules.get(dir) === 'pull-request')) return 'pull-request'
+  if ([...landed.routed].some(dir => rules.get(dir) === 'pull-request')) return 'pull-request'
   const all = [...rules.values(), ...(await ghRulesOf($, rulesOf, merges, line))]
   return all.length > 0 && all.every(each => each === 'direct') ? 'direct' : 'unknown'
 }

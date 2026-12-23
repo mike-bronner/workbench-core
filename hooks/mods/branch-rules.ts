@@ -8,6 +8,10 @@ export type BranchRules = 'direct' | 'pull-request' | 'unknown'
 
 export type ApiRead = { exitCode: number; stdout: string } | undefined
 
+export const RULES_PAGE = 100
+
+const PULL_REQUEST_RULES: ReadonlySet<string> = new Set(['pull_request', 'merge_queue'])
+
 const REPO = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/
 
@@ -31,7 +35,8 @@ export function rulesBeforeClassicOf(branch: ApiRead, rules: ApiRead): BranchRul
   const listed = jsonOf(rules)
   if (!isRecord(shown) || typeof shown.protected !== 'boolean' || !Array.isArray(listed)) return 'unknown'
   if (!listed.every(rule => isRecord(rule) && typeof rule.type === 'string')) return 'unknown'
-  if (listed.some(rule => rule.type === 'pull_request')) return 'pull-request'
+  if (listed.some(rule => PULL_REQUEST_RULES.has(rule.type as string))) return 'pull-request'
+  if (listed.length >= RULES_PAGE) return 'unknown'
   return shown.protected ? 'classic' : 'direct'
 }
 

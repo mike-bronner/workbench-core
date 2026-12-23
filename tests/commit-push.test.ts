@@ -102,7 +102,7 @@ function modelGit(b: Bench, worlds: Record<string, World>): void {
 const brief = (goal: string): string =>
   `Workdir: /repo\nGoal: ${goal}\nContext: The tree holds the change.\nConstraints:\n- Run no mutation testing of any kind.\nAcceptance:\n- AC1: it holds.\nDone when: it holds.`
 
-type Options = { isInteractive?: boolean; env?: Record<string, string>; origin?: PromptOrigin; intent?: string }
+type Options = { isInteractive?: boolean; env?: Record<string, string>; origin?: PromptOrigin; intent?: string; remoteUrls?: string }
 
 async function session($: Engine, on: On, options: Options = {}): Promise<{ b: Bench; w: World; o: World }> {
   const b = bench(on, { env: { HOME, ...options.env } })
@@ -111,6 +111,7 @@ async function session($: Engine, on: On, options: Options = {}): Promise<{ b: B
     b.repos[top] = { head: 'c1', pushed: 'c1', branch: 'feat', originHead: 'main', originUrl: URL }
     b.trees[top] = 'M  README.md\0'
   }
+  if (options.remoteUrls !== undefined) b.repos['/repo'] = { ...b.repos['/repo'], remoteUrls: options.remoteUrls }
   const w = world()
   const o = world()
   modelGit(b, { '/repo': w, '/other': o })
@@ -1026,28 +1027,31 @@ describe('a push onto the default branch from another source lands a branch ther
 describe('a push of another branch onto the default branch follows the rules GitHub reports for that branch', () => {
   const LANDING_LINES = ['git push origin feat:main', 'git push origin HEAD:main', 'git push -u origin feat:refs/heads/main']
 
-  function reportRules(b: Bench, rules: 'direct' | 'pull-request' | 'unread'): string[] {
+  type Rules = 'direct' | 'pull-request' | 'unread'
+
+  function reportRules(b: Bench, rules: Rules, others: Readonly<Record<string, Rules>> = {}): string[] {
     const calls: string[] = []
     const beneath = b.run
     b.run = (argv, init) => {
       if (argv[0] !== 'gh') return beneath?.(argv, init)
       calls.push(argv[2] ?? '')
       const path = argv[2] ?? ''
-      if (rules === 'unread') return { exitCode: 1, stdout: '{"message":"Server Error","status":"500"}' }
+      const held = others[/^repos\/([^/]+\/[^/]+)\//.exec(path)?.[1] ?? ''] ?? rules
+      if (held === 'unread') return { exitCode: 1, stdout: '{"message":"Server Error","status":"500"}' }
       if (/^repos\/[^/]+\/[^/]+\/branches\/main$/.test(path)) return { exitCode: 0, stdout: '{"name":"main","protected":false}' }
-      if (/^repos\/[^/]+\/[^/]+\/rules\/branches\/main$/.test(path)) return { exitCode: 0, stdout: rules === 'pull-request' ? '[{"type":"pull_request"}]' : '[]' }
+      if (/^repos\/[^/]+\/[^/]+\/rules\/branches\/main\?per_page=100$/.test(path)) return { exitCode: 0, stdout: held === 'pull-request' ? '[{"type":"pull_request"}]' : '[]' }
       return { exitCode: 1, stdout: '{"message":"Not Found","status":"404"}' }
     }
     return calls
   }
 
   for (const line of LANDING_LINES) {
-    for (const origin of [PERSON, { kind: 'peer' } as PromptOrigin]) {
+    for (const origin of [PERSON, { kind: 'peer' } as PromptOrigin, { kind: 'task-notification' } as PromptOrigin]) {
       test(`in a direct repository, ${JSON.stringify(line)} runs with no question in a ${origin.kind} turn`, async ($, on) => {
         const { b } = await session($, on, { origin })
         const calls = reportRules(b, 'direct')
         expect(await bash($, b, line)).toBeUndefined()
-        expect(calls).toContain('repos/o/r/rules/branches/main')
+        expect(calls).toContain('repos/o/r/rules/branches/main?per_page=100')
       })
     }
 
@@ -1078,6 +1082,14 @@ describe('a push of another branch onto the default branch follows the rules Git
     w.remotes.set('origin', ELSEWHERE)
     expect(await bash($, b, 'git push origin feat:main')).toMatch(ASKS.merge)
     expect(calls).toEqual([])
+  })
+
+  test('a push onto main through a second remote follows the rules of the repository that remote names', async ($, on) => {
+    const { b, w } = await session($, on, { remoteUrls: `remote.origin.url ${URL}\nremote.fork.url ${ELSEWHERE}` })
+    w.remotes.set('fork', ELSEWHERE)
+    reportRules(b, 'direct', { 'someone/else': 'pull-request' })
+    expect(await bash($, b, 'git push origin feat:main')).toBeUndefined()
+    expect(await bash($, b, 'git push fork feat:main')).toBe(PULL_REQUEST_ROUTE_REFUSAL)
   })
 
   test('a sub-agent is refused the push in a direct repository', async ($, on) => {

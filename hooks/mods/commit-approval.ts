@@ -1304,6 +1304,39 @@ export function mergesOf(line: string): Merges {
   }
 }
 
+const isAdminMerge = (st: ShellStatement): boolean => restOf(st).some(arg => arg === '--admin' || arg.startsWith('--admin='))
+
+export function prMergeTargetsOf(line: string): MergeTarget[] {
+  const { statements } = parseShell(line)
+  const isRepoMoved = statements.some(st => st.name !== 'gh' && st.words.some(word => /^GH_REPO(?:=|$)/.test(word)))
+  return statements
+    .filter(st => st.name === 'gh' && st.subcommandAt >= 0 && !st.wrappers.includes('xargs') && (st.args[st.subcommandAt] ?? '').toLowerCase() === 'pr' && !isAdminMerge(st))
+    .map(prTargetOf)
+    .filter((target): target is MergeTarget => target !== undefined)
+    .map(target => (isRepoMoved && target.repo === undefined ? { ...target, repo: null } : target))
+}
+
+const TARGET_REMOTE_CHANGES: ReadonlySet<string> = new Set([...REMOTE_CHANGES, 'remove', 'rm', 'set-head', 'set-branches'])
+const GH_TARGET_CHANGES: Readonly<Record<string, ReadonlySet<string>>> = { repo: new Set(['set-default']), auth: new Set(['login', 'logout', 'switch', 'refresh']), config: new Set(['set', 'clear-cache']) }
+
+export const changesTargetOf = (line: string): boolean => {
+  const { statements } = parseShell(line)
+  return (
+    changesConfig(statements, line) ||
+    statements.some(st => {
+      if (st.words.some(word => /^(?:GH_REPO|GH_HOST|GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GH_CONFIG_DIR)=/.test(word))) return true
+      if (st.name === 'gh' && st.subcommandAt >= 0) {
+        const verbs = GH_TARGET_CHANGES[(st.args[st.subcommandAt] ?? '').toLowerCase()]
+        const verb = (restOf(st)[0] ?? '').toLowerCase()
+        return verbs !== undefined && verbs.has(verb) && !restOf(st).some(arg => arg === '--view' || arg === '-v')
+      }
+      const sub = gitSubOf(st, line)
+      if (sub === 'remote') return TARGET_REMOTE_CHANGES.has(restOf(st)[0] ?? '')
+      return sub === 'branch' && restOf(st).some(arg => /^(?:-u|--set-upstream-to|--set-upstream|--unset-upstream|--track|-t)(?:=|$)/.test(arg))
+    })
+  )
+}
+
 export type CatchUp = { dir: string; kind: 'merge' | 'pull'; remote?: string; ref?: string; isRebaseOff?: true }
 
 const CATCH_UP_OPTIONS: ReadonlySet<string> = new Set(['--no-edit', '--edit', '--ff', '--no-ff', '--ff-only', '-q', '--quiet', '-v', '--verbose', '--stat', '--no-stat', '-n', '--log', '--no-log'])

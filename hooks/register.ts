@@ -192,6 +192,7 @@ import {
   pickOf,
   refOf,
   requestedCallsOf,
+  freeMergeCallsOf,
   isPlainPrMergeLine,
   plainCallsOf,
   pushStatementsOf,
@@ -1353,7 +1354,7 @@ async function outsideFreedomOf($: EngineInterface, rulesOf: RulesOf, line: stri
 }
 
 async function isFreeMergeLine($: EngineInterface, line: string): Promise<boolean> {
-  const calls = requestedCallsOf(line, ['commit', 'merge'])
+  const calls = freeMergeCallsOf(line)
   if (calls === undefined || !calls.some(call => call.action === 'merge')) return false
   const merges = mergesOf(line)
   const landed = await landedOf($, line, merges, [])

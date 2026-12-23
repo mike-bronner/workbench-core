@@ -1977,6 +1977,43 @@ export function isPlainPrMergeLine(line: string): boolean {
   return parse.unknowns.length === 0 && st !== undefined && more.length === 0 && callOf(st)?.action === 'merge'
 }
 
+const REPO_WORD = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/
+
+function isRepoPrMerge(args: readonly string[]): boolean {
+  let named = 0
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] as string
+    if (arg === '-R' || arg === '--repo') {
+      if (!REPO_WORD.test(args[++i] ?? '')) return false
+    } else if (arg.startsWith('--repo=')) {
+      if (!REPO_WORD.test(arg.slice('--repo='.length))) return false
+    } else if (/^\d+$/.test(arg) || PR_URL.test(arg)) named++
+    else if (!PR_MERGE_FLAGS.test(arg)) return false
+  }
+  return named <= 1
+}
+
+const isOrdinaryPrMerge = (st: ShellStatement): boolean =>
+  st.name === 'gh' &&
+  st.subcommandAt === 0 &&
+  st.args[0] === 'pr' &&
+  st.args[1] === 'merge' &&
+  st.depth === 0 &&
+  st.nameAt === 0 &&
+  st.isPlaced &&
+  st.escaped.length === 0 &&
+  st.redirects.every(r => !r.isReal) &&
+  st.heredocs.length === 0 &&
+  !st.words.some((_, at) => isExpandedAt(st, at)) &&
+  isRepoPrMerge(st.args.slice(2))
+
+export function freeMergeCallsOf(line: string): RequestedCall[] | undefined {
+  const parse = parseShell(line)
+  if (parse.unknowns.length > 0 || parse.statements.length === 0) return undefined
+  const calls = parse.statements.map(st => (isOrdinaryPrMerge(st) ? ({ action: 'merge' } as const) : callOf(st)))
+  return calls.every((call): call is RequestedCall => call?.action === 'commit' || call?.action === 'merge') ? (calls as RequestedCall[]) : undefined
+}
+
 export function requestedCallsOf(line: string, request: readonly Action[]): RequestedCall[] | undefined {
   const parse = parseShell(line)
   if (parse.unknowns.length > 0 || parse.statements.length === 0) return undefined

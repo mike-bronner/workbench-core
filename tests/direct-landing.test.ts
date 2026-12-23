@@ -389,3 +389,62 @@ describe('AC7: the actions Mike left out keep their rules in a direct repository
     expect(await bash($, b, 'git fetch origin main:main')).toMatch(ASKS.reset)
   })
 })
+
+describe('AC9: a free merge that names its repository opens no permission prompt', () => {
+  const NAMED = ['gh pr merge 12 -R o/direct', 'gh pr merge 12 --repo o/direct', 'gh pr merge 12 --repo=o/direct --squash', 'gh pr merge https://github.com/o/direct/pull/12', 'gh pr merge -R o/direct -d 12']
+  for (const [name, origin] of [['Mike', PERSON], ['report', REPORT], ['peer', PEER]] as const) {
+    for (const url of [DIRECT_URL, GATED_URL]) {
+      test(`a ${name} turn in ${url}: each named form runs and its prompt is answered`, async ($, on) => {
+        const { b } = await session($, on, url, origin)
+        for (const line of NAMED) {
+          expect([line, await asked($, line)]).toEqual([line, ALLOW])
+          expect([line, await bash($, b, line)]).toEqual([line, undefined])
+        }
+        expect(dialogs(b)).toBe(0)
+      })
+    }
+  }
+})
+
+describe('AC10: the prompt stays where the merge is not judged direct, or goes beyond an ordinary merge', () => {
+  test('pull-request, unknown and mixed lines get no automatic allow', async ($, on) => {
+    await session($, on, DIRECT_URL)
+    for (const line of [
+      'gh pr merge 12 -R o/gated',
+      'gh pr merge https://github.com/o/gated/pull/12',
+      'gh pr merge 12 -R o/missing',
+      'gh pr merge 12 -R o/direct && gh pr merge 13 -R o/gated',
+      'gh pr merge 12 && gh pr merge 13 -R o/gated',
+      'gh pr merge 12 -R o/direct -R o/gated',
+      'gh pr merge 12 -R "$REPO"',
+      'GH_REPO=o/direct gh pr merge 12',
+    ]) expect([line, await asked($, line)]).toEqual([line, undefined])
+  })
+
+  test('--admin and --auto keep their prompt, in the plain form and the named one', async ($, on) => {
+    await session($, on, DIRECT_URL)
+    for (const line of ['gh pr merge 12 --admin', 'gh pr merge 12 --auto', 'gh pr merge 12 -R o/direct --admin', 'gh pr merge https://github.com/o/direct/pull/12 --auto']) {
+      expect([line, await asked($, line)]).toEqual([line, undefined])
+    }
+  })
+
+  test('offline, a named merge into a direct repository keeps its prompt', async ($, on) => {
+    const { h } = await session($, on, DIRECT_URL)
+    h.isOffline = true
+    expect(await asked($, 'gh pr merge 12 -R o/direct')).toBeUndefined()
+  })
+
+  test('an approved named merge into a pull-request repository keeps its prompt, as in 0.75.1', async ($, on) => {
+    const { b } = await session($, on, GATED_URL)
+    b.pick = 'Merge it'
+    expect((await $.tool.call({ tool: 'AskUserQuestion', questions: [question('Merge pull request o/gated#12 into main?', ['Merge it', 'Open a PR'])] } as never)).deny).toBeUndefined()
+    expect(await asked($, 'gh pr merge 12 -R o/gated')).toBeUndefined()
+  })
+
+  test('an unattended run\'s or a sub-agent\'s named merge gets no automatic allow', async ($, on) => {
+    await session($, on, DIRECT_URL, { kind: 'sdk' }, {}, false)
+    expect(await asked($, 'gh pr merge 12 -R o/direct')).toBeUndefined()
+    const agent = await $.classic.PermissionRequest({ agent_id: 'a1', hook_event_name: 'PermissionRequest', session_id: 's', transcript_path: '/t.jsonl', cwd: '/repo', tool_name: 'Bash', tool_input: { command: 'gh pr merge 12 -R o/direct' } } as never)
+    expect((agent as { decision?: unknown }).decision).toBeUndefined()
+  })
+})

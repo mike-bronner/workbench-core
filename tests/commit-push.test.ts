@@ -3,6 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import type { On, PromptOrigin } from 'claude-code'
 
 import { BRANCH_RESET_REFUSAL, CONFIG_LINE_REFUSAL, CONFIGURED_PUSH_REFUSAL, MERGE_TARGET_REFUSAL, ONE_REFUSAL, UNATTENDED_LANDING_REFUSAL, UNATTENDED_PUSH_REFUSAL, UNPINNED_REMOTE_REFUSAL, SUBMODULE_TAGS_REFUSAL, TAG_PUSH_REFUSAL, UNPLACED_TAG_REFUSAL, followTagsRefusalOf, isGitLocalPath, plainCallsOf, pushStatementsOf } from '../hooks/mods/commit-approval'
+import { PULL_REQUEST_ROUTE_REFUSAL } from '../hooks/mods/branch-rules'
 import { FORCE_REFUSAL, SUBAGENT_REFUSAL } from '../hooks/mods/commit-guard'
 import { subjectVerdict } from '../hooks/mods/commit-subject'
 import { parseShell } from '../hooks/mods/shell'
@@ -1020,4 +1021,81 @@ describe('a push onto the default branch from another source lands a branch ther
     upstreamOnto(w, 'main')
     expect(await bash($, b, 'git push', 'watson')).toBe(SUBAGENT_REFUSAL.deny)
   })
+})
+
+describe('a push of another branch onto the default branch follows the rules GitHub reports for that branch', () => {
+  const LANDING_LINES = ['git push origin feat:main', 'git push origin HEAD:main', 'git push -u origin feat:refs/heads/main']
+
+  function reportRules(b: Bench, rules: 'direct' | 'pull-request' | 'unread'): string[] {
+    const calls: string[] = []
+    const beneath = b.run
+    b.run = (argv, init) => {
+      if (argv[0] !== 'gh') return beneath?.(argv, init)
+      calls.push(argv[2] ?? '')
+      const path = argv[2] ?? ''
+      if (rules === 'unread') return { exitCode: 1, stdout: '{"message":"Server Error","status":"500"}' }
+      if (/^repos\/[^/]+\/[^/]+\/branches\/main$/.test(path)) return { exitCode: 0, stdout: '{"name":"main","protected":false}' }
+      if (/^repos\/[^/]+\/[^/]+\/rules\/branches\/main$/.test(path)) return { exitCode: 0, stdout: rules === 'pull-request' ? '[{"type":"pull_request"}]' : '[]' }
+      return { exitCode: 1, stdout: '{"message":"Not Found","status":"404"}' }
+    }
+    return calls
+  }
+
+  for (const line of LANDING_LINES) {
+    for (const origin of [PERSON, { kind: 'peer' } as PromptOrigin]) {
+      test(`in a direct repository, ${JSON.stringify(line)} runs with no question in a ${origin.kind} turn`, async ($, on) => {
+        const { b } = await session($, on, { origin })
+        const calls = reportRules(b, 'direct')
+        expect(await bash($, b, line)).toBeUndefined()
+        expect(calls).toContain('repos/o/r/rules/branches/main')
+      })
+    }
+
+    test(`where GitHub requires a pull request, ${JSON.stringify(line)} is refused with the pull request route`, async ($, on) => {
+      const { b } = await session($, on)
+      reportRules(b, 'pull-request')
+      expect(await bash($, b, line)).toBe(PULL_REQUEST_ROUTE_REFUSAL)
+    })
+
+    test(`when the rules cannot be read, ${JSON.stringify(line)} asks as a merge`, async ($, on) => {
+      const { b } = await session($, on)
+      reportRules(b, 'unread')
+      expect(await bash($, b, line)).toMatch(ASKS.merge)
+    })
+  }
+
+  test('in a direct repository, a bare push whose upstream is the default branch runs', async ($, on) => {
+    const { b, w } = await session($, on)
+    reportRules(b, 'direct')
+    upstreamOnto(w, 'main')
+    expect(await bash($, b, 'git push')).toBeUndefined()
+  })
+
+  test('a push onto main through a remote whose URL changed since the session saw it asks as a merge, though that repository is direct', async ($, on) => {
+    const { b, w } = await session($, on)
+    const calls = reportRules(b, 'direct')
+    expect(await bash($, b, 'git push origin feat')).toBeUndefined()
+    w.remotes.set('origin', ELSEWHERE)
+    expect(await bash($, b, 'git push origin feat:main')).toMatch(ASKS.merge)
+    expect(calls).toEqual([])
+  })
+
+  test('a sub-agent is refused the push in a direct repository', async ($, on) => {
+    const { b } = await session($, on)
+    reportRules(b, 'direct')
+    await spawnWatson($)
+    expect(await bash($, b, 'git push origin feat:main', 'watson')).toBe(SUBAGENT_REFUSAL.deny)
+  })
+
+  for (const [lane, options] of [
+    ['a -p run', { isInteractive: false, origin: { kind: 'sdk' } }],
+    ['the pipeline', { isInteractive: false, origin: { kind: 'sdk' }, env: { WORKBENCH_DEV_TEAM_PIPELINE: '1' } }],
+    ['a scheduled tick', { origin: { kind: 'scheduled-trigger' } }],
+  ] as const) {
+    test(`${lane} is refused the push in a direct repository`, async ($, on) => {
+      const { b } = await session($, on, options as Options)
+      reportRules(b, 'direct')
+      expect(await bash($, b, 'git push origin feat:main')).toBe(UNATTENDED_LANDING_REFUSAL)
+    })
+  }
 })

@@ -120,7 +120,9 @@ import {
   recordOf,
   withChurn,
 } from './mods/cache-meter'
-import type { Action, ApiWrite, Approval, AskFacts, CatchUp, Gated, Head, Landing, MergeTarget, PendingRelease, Pick, PullRebase, PushCall, Refs, RequestedCall } from './mods/commit-approval'
+import type { Action, ApiWrite, Approval, AskFacts, CatchUp, Gated, Head, Landing, MergeTarget, Merges, PendingRelease, Pick, PullRebase, PushCall, Refs, RequestedCall } from './mods/commit-approval'
+import type { ApiRead, BranchRules } from './mods/branch-rules'
+import { PULL_REQUEST_ROUTE_REFUSAL, classicRulesOf, combinedRulesOf, isReadableBranch, isReadableRepo, rulesBeforeClassicOf } from './mods/branch-rules'
 import {
   AGENT_CONFIG_MERGE_REFUSAL,
   AGENT_MERGE_REFUSAL,
@@ -186,6 +188,7 @@ import {
   mergeTargetRefusalOf,
   mergesOf,
   movesHead,
+  switchesHeadOf,
   pickOf,
   refOf,
   requestedCallsOf,
@@ -769,7 +772,7 @@ async function pickedReleaseOf($: EngineInterface, approval: Approval, command: 
   return approval !== 'none' && approval.release !== undefined ? pendingReleaseOf($, command) : undefined
 }
 
-async function commitGuardOf($: EngineInterface, command: unknown, agentId: string | undefined, sessionAttended: boolean | undefined, isPlainFree: boolean, isGatedLane: boolean): Promise<string | undefined> {
+async function commitGuardOf($: EngineInterface, command: unknown, agentId: string | undefined, sessionAttended: boolean | undefined, isPlainFree: boolean, isGatedLane: boolean, rulesOf: RulesOf): Promise<string | undefined> {
   const line = typeof command === 'string' ? command : ''
   const lane = await $.workbench.callerLane(agentId === undefined ? {} : { agentId }).catch(() => undefined)
   const isTurnUnattended = sessionAttended === true && !(await read($, turnAttended))
@@ -777,7 +780,10 @@ async function commitGuardOf($: EngineInterface, command: unknown, agentId: stri
   const turn = !isTurnUnattended ? undefined : (await read($, turnScheduled)) ? ('scheduled' as const) : ('outside' as const)
   const isMergePicked =
     isGatedLane && turn === 'outside' && isPlainPrMergeLine(line) && (await $.env.get('GH_REPO')) === undefined && isMergePick(await read($, commitApproval))
-  return commitVerdict(parseShell(line), line, { lane, isUnattended, isPlainFree, ...(turn === undefined ? {} : { turn }), isMergePicked })?.deny
+  const merges = isGatedLane && turn === 'outside' && !isMergePicked ? mergesOf(line) : undefined
+  const free = merges !== undefined && merges.local.length + merges.pr > 0 ? await outsideFreedomOf($, rulesOf, line, merges) : undefined
+  if (free === 'pull-request') return PULL_REQUEST_ROUTE_REFUSAL
+  return commitVerdict(parseShell(line), line, { lane, isUnattended, isPlainFree, ...(turn === undefined ? {} : { turn }), isMergePicked, isMergeFree: free === 'direct' })?.deny
 }
 
 const isMergePick = (approval: Approval): boolean => approval !== 'none' && approval.action === 'merge' && approval.line === undefined && approval.release === undefined
@@ -866,21 +872,24 @@ async function landingsAt($: EngineInterface, dir: string, call: PushCall, isStr
     .map(({ source, target }) => ({ refs: source === undefined ? [] : [source], bases: target === undefined ? [] : [target] }))
 }
 
-async function pushLandingsOf($: EngineInterface, line: string): Promise<MergeTarget[][]> {
+type PushLanding = { dir: string | undefined; call: PushCall; targets: readonly MergeTarget[] }
+
+async function pushLandingsOf($: EngineInterface, line: string): Promise<PushLanding[]> {
   const pushes = pushStatementsOf(line)
   const cwd = await $.session.cwd()
   const steps = readLine(line).dir
   const shared = pushes.length === 1 ? dirOf(steps, cwd, await $.env.get('HOME')) : steps !== undefined && steps !== null && steps.length === 0 ? cwd : undefined
-  const landings: MergeTarget[][] = []
+  const landings: PushLanding[] = []
   for (const push of pushes) {
     const dir = push.own === null ? undefined : (push.own ?? shared)
-    if (push.call === undefined) continue
+    const { call } = push
+    if (call === undefined) continue
     if (dir === undefined) {
-      if (push.call.refs.some(ref => ref.includes(':'))) landings.push([{ refs: [], bases: [] }])
+      if (call.refs.some(ref => ref.includes(':'))) landings.push({ dir, call, targets: [{ refs: [], bases: [] }] })
       continue
     }
-    const landed = await landingsAt($, dir, push.call, false)
-    if (landed.length > 0) landings.push(landed)
+    const targets = await landingsAt($, dir, call, false)
+    if (targets.length > 0) landings.push({ dir, call, targets })
   }
   return landings
 }
@@ -1228,12 +1237,128 @@ async function isCatchUp($: EngineInterface, catchUp: CatchUp): Promise<boolean>
   return (await gitOut($, at, ['rev-parse', '--symbolic-full-name', catchUp.ref])) === upstream
 }
 
-async function catchUpsIntoDefault($: EngineInterface, catchUps: readonly CatchUp[]): Promise<number> {
-  let count = 0
-  for (const catchUp of catchUps) {
-    if (await isCatchUp($, catchUp)) count++
+const ghApiOf = ($: EngineInterface, path: string, extra: readonly string[] = []): Promise<ApiRead> =>
+  $.process.run(['gh', 'api', path, '--hostname', 'github.com', ...extra], { timeoutMs: 10_000 }).then(
+    ({ exitCode, stdout }) => ({ exitCode, stdout }),
+    () => undefined,
+  )
+
+async function rulesAt($: EngineInterface, repo: string, named: string | undefined): Promise<BranchRules> {
+  if (!isReadableRepo(repo)) return 'unknown'
+  const shown = named === undefined ? await ghApiOf($, `repos/${repo}`, ['--jq', '.default_branch']) : undefined
+  const branch = named ?? (shown?.exitCode === 0 ? shown.stdout.trim() : '')
+  if (!isReadableBranch(branch)) return 'unknown'
+  const [read, rules] = await Promise.all([ghApiOf($, `repos/${repo}/branches/${branch}`), ghApiOf($, `repos/${repo}/rules/branches/${branch}`)])
+  const before = rulesBeforeClassicOf(read, rules)
+  return before === 'classic' ? classicRulesOf(await ghApiOf($, `repos/${repo}/branches/${branch}/protection`)) : before
+}
+
+type RulesOf = (repo: string, branch: string | undefined) => Promise<BranchRules>
+
+function rulesReaderOf($: EngineInterface): RulesOf {
+  const held = new Map<string, Promise<BranchRules>>()
+  return (repo, branch) => {
+    const key = `${repo}\0${branch ?? ''}`
+    const rules = held.get(key) ?? rulesAt($, repo, branch).catch((): BranchRules => 'unknown')
+    held.set(key, rules)
+    return rules
   }
-  return count
+}
+
+async function dirRulesOf($: EngineInterface, rulesOf: RulesOf, dir: string | undefined): Promise<BranchRules> {
+  if (dir === undefined) return 'unknown'
+  const listed = await $.process.run(['git', '-C', dir, 'remote'], { timeoutMs: 10_000 }).catch(() => undefined)
+  if (listed === undefined || listed.exitCode !== 0) return 'unknown'
+  const names = listed.stdout.split('\n').map(name => name.trim()).filter(name => name !== '')
+  if (names.length === 0) {
+    const hasOriginHead = (await gitOut($, dir, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD'])) !== undefined
+    return !hasOriginHead && (await gitOut($, dir, ['rev-parse', '--show-toplevel'])) !== undefined ? 'direct' : 'unknown'
+  }
+  const branch = (await gitOut($, dir, ['symbolic-ref', '-q', 'HEAD']))?.replace(/^refs\/heads\//, '')
+  if (!names.includes('origin') || branch === undefined) return 'unknown'
+  const url = await gitOut($, dir, ['remote', 'get-url', 'origin'])
+  const repo = await pinRemotes($, dir)
+  if (url === undefined || repo === undefined || (await read($, remoteUrls))[remoteKeyOf(repo, 'origin')] !== url) return 'unknown'
+  const slug = originRepoOf(url)
+  return slug === undefined ? 'unknown' : rulesOf(slug, branch)
+}
+
+async function ghRulesOf($: EngineInterface, rulesOf: RulesOf, merges: Merges, line: string): Promise<BranchRules[]> {
+  const bound = await boundMergeTargetsOf($, merges.targets.filter(target => target.isGh), line)
+  const missing: BranchRules[] = Array.from({ length: Math.max(0, merges.pr - bound.length) }, () => 'unknown')
+  const rules = await Promise.all(
+    bound.map(({ repo, bases }) => {
+      if (typeof repo !== 'string') return 'unknown'
+      if (bases === undefined) return rulesOf(repo, undefined)
+      const [base] = bases
+      return bases.length === 1 && base !== undefined && isReadableBranch(base) ? rulesOf(repo, base) : 'unknown'
+    }),
+  )
+  return [...rules, ...missing]
+}
+
+async function pushRulesOf($: EngineInterface, rulesOf: RulesOf, push: PushLanding): Promise<BranchRules> {
+  if (push.dir === undefined) return 'unknown'
+  const bases = push.targets.map(target => (target.bases?.length === 1 ? target.bases[0] : undefined))
+  if (bases.some(base => base === undefined || !isReadableBranch(base))) return 'unknown'
+  const branch = await gitOut($, push.dir, ['symbolic-ref', '--short', '-q', 'HEAD'])
+  const remote = push.call.remote ?? (branch === undefined ? '' : await pushRemoteOfBranch($, push.dir, branch))
+  if (remote === '' || !(await isPinnedPushAt($, push.dir, push.call.remote))) return 'unknown'
+  const repo = originRepoOf(await gitOut($, push.dir, ['remote', 'get-url', '--push', remote]))
+  if (repo === undefined) return 'unknown'
+  return combinedRulesOf(await Promise.all([...new Set(bases as string[])].map(base => rulesOf(repo, base))))
+}
+
+type DefaultLandings = { locals: readonly (readonly [string | undefined, number])[]; total: number }
+
+async function landedOf($: EngineInterface, line: string, merges: Merges, pushes: readonly PushLanding[]): Promise<DefaultLandings> {
+  const cwd = await $.session.cwd()
+  const nets = new Map<string | undefined, number>()
+  for (const dir of merges.local) {
+    const at = dir === null ? undefined : dir === '' ? cwd : dir
+    if (await isMergeIntoDefault($, at)) nets.set(at, (nets.get(at) ?? 0) + 1)
+  }
+  for (const catchUp of catchUpsOf(line)) {
+    const at = catchUp.dir === '' ? cwd : catchUp.dir
+    if (await isCatchUp($, catchUp)) nets.set(at, (nets.get(at) ?? 0) - 1)
+  }
+  const locals = [...nets].filter(([, net]) => net > 0)
+  const total = merges.pr + locals.reduce((sum, [, net]) => sum + net, 0) + pushes.reduce((sum, push) => sum + push.targets.length, 0)
+  return { locals, total }
+}
+
+type Freedom = { freed: number; isPullRequestRoute: boolean }
+
+const NO_FREEDOM: Freedom = { freed: 0, isPullRequestRoute: false }
+
+async function freedomOf($: EngineInterface, rulesOf: RulesOf, line: string, merges: Merges, pushes: readonly PushLanding[], landed: DefaultLandings): Promise<Freedom> {
+  if (landed.total === 0 || switchesHeadOf(line)) return NO_FREEDOM
+  const gh = await ghRulesOf($, rulesOf, merges, line)
+  const locals = await Promise.all(landed.locals.map(async ([dir, net]) => ({ net, rules: await dirRulesOf($, rulesOf, dir) })))
+  const landings = await Promise.all(pushes.map(async push => ({ net: push.targets.length, rules: await pushRulesOf($, rulesOf, push) })))
+  const routed = [...locals, ...landings]
+  const freed = [...gh.map(rules => ({ net: 1, rules })), ...routed].reduce((sum, { net, rules }) => sum + (rules === 'direct' ? net : 0), 0)
+  return { freed, isPullRequestRoute: routed.some(({ rules }) => rules === 'pull-request') }
+}
+
+async function outsideFreedomOf($: EngineInterface, rulesOf: RulesOf, line: string, merges: Merges): Promise<BranchRules> {
+  if (switchesHeadOf(line)) return 'unknown'
+  const landed = await landedOf($, line, merges, [])
+  const cwd = await $.session.cwd()
+  const dirs = [...new Set(merges.local.map(dir => (dir === null ? undefined : dir === '' ? cwd : dir)))]
+  const rules = new Map(await Promise.all(dirs.map(async dir => [dir, await dirRulesOf($, rulesOf, dir)] as const)))
+  if (landed.locals.some(([dir]) => rules.get(dir) === 'pull-request')) return 'pull-request'
+  const all = [...rules.values(), ...(await ghRulesOf($, rulesOf, merges, line))]
+  return all.length > 0 && all.every(each => each === 'direct') ? 'direct' : 'unknown'
+}
+
+async function isFreeMergeLine($: EngineInterface, line: string): Promise<boolean> {
+  const calls = requestedCallsOf(line, ['commit', 'merge'])
+  if (calls === undefined || !calls.some(call => call.action === 'merge')) return false
+  const merges = mergesOf(line)
+  const landed = await landedOf($, line, merges, [])
+  const freedom = await freedomOf($, rulesReaderOf($), line, merges, [], landed)
+  return landed.total > 0 && freedom.freed === landed.total && !freedom.isPullRequestRoute
 }
 
 async function rebasingPullsOf($: EngineInterface, pulls: readonly PullRebase[]): Promise<number> {
@@ -2855,7 +2980,8 @@ export const register: Register = on => {
     const pushReading: PushReading = e.tool === 'Bash' ? await pushReadingOf($, plainCallsOf(e.command, 'push'), held).catch(() => 'other' as const) : 'none'
     if (typeof pushReading === 'object') return { deny: pushReading.refusal }
     const isPlainFree = e.tool === 'Bash' && (pushReading === 'none' || pushReading === 'ordinary') && plainCallsOf(e.command, 'commit') !== undefined
-    const guarded = e.tool === 'Bash' ? await commitGuardOf($, e.command, e.agentId, sessionAttended, isPlainFree, isGatedLane).catch(() => FAILED_REFUSAL.deny) : undefined
+    const rulesOf = rulesReaderOf($)
+    const guarded = e.tool === 'Bash' ? await commitGuardOf($, e.command, e.agentId, sessionAttended, isPlainFree, isGatedLane, rulesOf).catch(() => FAILED_REFUSAL.deny) : undefined
     if (guarded !== undefined) return { deny: guarded }
     const tagged = e.tool === 'Bash' && pushReading === 'other' ? await tagRefusalOf($, e.command, isGatedLane).catch(() => followTagsRefusalOf(undefined)) : undefined
     if (tagged !== undefined) return { deny: tagged }
@@ -2956,10 +3082,13 @@ export const register: Register = on => {
         if (subject !== undefined) return { deny: subject }
         return withScanRecall($, 'Bash', e.command, e.agentId, await next(e))
       }
-      const landings = written === 0 ? [] : await pushLandingsOf($, e.command)
-      const pushes = Math.max(0, written - landings.length)
-      const mergeTargets = [...merges.targets, ...landings.flat()]
-      const intoDefault = merges.pr + (await mergesIntoDefault($, merges.local)) - (await catchUpsIntoDefault($, catchUpsOf(e.command))) + landings.flat().length
+      const pushLandings = written === 0 ? [] : await pushLandingsOf($, e.command)
+      const pushes = Math.max(0, written - pushLandings.length)
+      const mergeTargets = [...merges.targets, ...pushLandings.flatMap(push => push.targets)]
+      const landed = await landedOf($, e.command, merges, pushLandings)
+      const freedom = await freedomOf($, rulesOf, e.command, merges, pushLandings, landed)
+      if (freedom.isPullRequestRoute) return { deny: PULL_REQUEST_ROUTE_REFUSAL }
+      const intoDefault = landed.total - freedom.freed
       const committed = { commits: 0, pushes }
       const rebases = await rebasingPullsOf($, pullRebasesOf(e.command))
       const picked = await pickedReleaseOf($, approval, e.command)
@@ -3181,6 +3310,7 @@ export const register: Register = on => {
     if (approval !== 'none' && picksLine(approval, command, await pickedReleaseOf($, approval, command))) return { ...result, decision: { behavior: 'allow' } }
     if (await isPlainLine($, command).catch(() => false)) return { ...result, decision: { behavior: 'allow' } }
     if (!(await isCommitGated($, sessionAttended, undefined))) return result
+    if (await isFreeMergeLine($, command).catch(() => false)) return { ...result, decision: { behavior: 'allow' } }
     const { writes } = readLine(command)
     const picked: Action[] = writes.pushes > 1 || approval === 'none' || approval.line !== undefined || approval.release !== undefined ? [] : [approval.action as Action]
     const approved = [...new Set<Action>(['commit', ...(await read($, turnRequest)), ...picked])]

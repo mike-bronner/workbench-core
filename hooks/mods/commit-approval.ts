@@ -828,6 +828,14 @@ export function movesHead(line: string): boolean {
   })
 }
 
+const SWITCHES: ReadonlySet<string> = new Set([...HEAD_WRITERS, ...MOVES, 'rebase', 'symbolic-ref', 'worktree'])
+
+export const switchesHeadOf = (line: string): boolean =>
+  parseShell(line).statements.some(st => {
+    const sub = gitSubOf(st, line)
+    return sub !== undefined && (SWITCHES.has(sub) || (sub === 'branch' && writesHead(st, sub)))
+  })
+
 const isPlacedLine = (line: string, statements: readonly ShellStatement[]): boolean =>
   !/(^|[^A-Za-z0-9_])GIT_(DIR|WORK_TREE)=/.test(line) && !statements.some(st => PLACE_WORDS.has(st.name) || movesFolder(st) || breaksPlace(st, gitSubOf(st, line)))
 

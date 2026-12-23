@@ -1,7 +1,7 @@
 import type { WorkbenchCallerLane as CallerLane, WorkbenchShellParse as ShellParse, WorkbenchShellStatement as Statement, WorkbenchShellUnknown } from '../../types'
 import { expandingOf, isExpandedAt } from './shell'
 
-export type Caller = { lane: CallerLane | undefined; isUnattended: boolean; isPlainFree?: boolean; turn?: 'outside' | 'scheduled'; isMergePicked?: boolean }
+export type Caller = { lane: CallerLane | undefined; isUnattended: boolean; isPlainFree?: boolean; turn?: 'outside' | 'scheduled'; isMergePicked?: boolean; isMergeFree?: boolean }
 
 type Op = 'commit' | 'push' | 'merge'
 
@@ -531,7 +531,7 @@ export function commitVerdict(parse: ShellParse, line: string, caller: Caller): 
   const found = findOps(parse, line)
   const isUnwatched = caller.lane === 'sub-agent' || caller.lane === undefined || caller.isUnattended
   if (found.isForce) return FORCE_REFUSAL
-  const isPicked = caller.lane === 'main' && caller.turn === 'outside' && caller.isMergePicked === true
+  const isPicked = caller.lane === 'main' && caller.turn === 'outside' && (caller.isMergePicked === true || caller.isMergeFree === true)
   if (found.ops.has('merge') && (caller.lane !== 'main' || caller.isUnattended) && !isPicked) {
     if (caller.lane !== 'main' || caller.turn === undefined) return MERGE_REFUSAL
     return caller.turn === 'scheduled' ? SCHEDULED_MERGE_REFUSAL : TURN_MERGE_REFUSAL

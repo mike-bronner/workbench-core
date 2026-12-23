@@ -79,7 +79,7 @@ async function bash($: Engine, b: Bench, command: string, agentId?: string): Pro
 }
 
 async function pick($: Engine, b: Bench, label = 'Commit it', questions: unknown[] = [COMMIT_QUESTION]): Promise<void> {
-  b.repos['/repo'] ??= { head: 'c1', pushed: 'c1' }
+  b.repos['/repo'] ??= { head: 'c1', pushed: 'c1', originUrl: HERE_URL }
   b.pick = label
   expect((await $.tool.call(ask(questions))).deny).toBeUndefined()
 }
@@ -696,7 +696,7 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
 
   test('a local merge pick that names a branch holding "prs" runs one merge of that branch, and a pull request pick beside it runs none', async ($, on) => {
     const b = bench(on)
-    b.repos['/repo'] = { head: 'c1', pushed: 'c1', refs: 'refs/heads/main\nrefs/heads/batch-review-prs' }
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', originUrl: HERE_URL, refs: 'refs/heads/main\nrefs/heads/batch-review-prs' }
     await session($)
     const landing = question('batch-review-prs is committed. How should it land?', ['Open a PR for batch-review-prs', 'I merge batch-review-prs into main locally'])
     await pick($, b, 'Open a PR for batch-review-prs', [landing])
@@ -708,7 +708,7 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
 
   test('a sync pick on the landing question runs no merge of the feature branch, and a landing pick after it runs one', async ($, on) => {
     const b = bench(on)
-    b.repos['/repo'] = { head: 'c1', pushed: 'c1', refs: 'refs/heads/main\nrefs/heads/feat/x\nrefs/remotes/origin/main' }
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', originUrl: HERE_URL, refs: 'refs/heads/main\nrefs/heads/feat/x\nrefs/remotes/origin/main' }
     await session($)
     const asked = 'How should feat/x land? It is behind origin/main.'
     for (const label of [
@@ -739,7 +739,7 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
 
   test('a pick that names a branch the landing branch is behind runs no merge of the landing branch', async ($, on) => {
     const b = bench(on)
-    b.repos['/repo'] = { head: 'c1', pushed: 'c1', refs: 'refs/heads/main\nrefs/heads/develop\nrefs/heads/feat/x\nrefs/remotes/origin/HEAD' }
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', originUrl: HERE_URL, refs: 'refs/heads/main\nrefs/heads/develop\nrefs/heads/feat/x\nrefs/remotes/origin/HEAD' }
     await session($)
     const asked = 'How should feat/x land? It is behind develop.'
     await pick($, b, 'Merge develop', [question(asked, ['Merge develop', 'Open a pull request'])])
@@ -754,7 +754,7 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
   for (const branch of ['feat/x', 'batch-review-prs']) {
     test(`a pick of "Merge ${branch} into main locally" runs a merge of ${branch} only, though the question names develop too`, async ($, on) => {
       const b = bench(on)
-      b.repos['/repo'] = { head: 'c1', pushed: 'c1', refs: `refs/heads/main\nrefs/heads/develop\nrefs/heads/${branch}\nrefs/remotes/origin/${branch}` }
+      b.repos['/repo'] = { head: 'c1', pushed: 'c1', originUrl: HERE_URL, refs: `refs/heads/main\nrefs/heads/develop\nrefs/heads/${branch}\nrefs/remotes/origin/${branch}` }
       await session($)
       const label = `Merge ${branch} into main locally`
       const landing = question(`How should ${branch} land? It is behind develop.`, [label, 'Open a pull request'])
@@ -774,7 +774,7 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
   ] as const) {
     test(`the bundled question check and the early release check read batch-review-prs as a branch only when the repository ${name} it`, async ($, on) => {
       const b = bench(on)
-      b.repos['/repo'] = { head: 'c1', pushed: 'c1', refs }
+      b.repos['/repo'] = { head: 'c1', pushed: 'c1', originUrl: HERE_URL, refs }
       await session($)
       const local = 'I merge batch-review-prs into main locally'
       b.pick = 'A'
@@ -788,7 +788,7 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
 
   test('a local merge pick whose pull request word the repository holds as no branch runs no merge', async ($, on) => {
     const b = bench(on)
-    b.repos['/repo'] = { head: 'c1', pushed: 'c1', refs: 'refs/heads/main\nrefs/heads/fix/x' }
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', originUrl: HERE_URL, refs: 'refs/heads/main\nrefs/heads/fix/x' }
     await session($)
     await pick($, b, 'PR-based merge', [question('Should fix/x land PR-based, or as a local merge?', ['PR-based merge', 'Merge fix/x into main locally'])])
     expect(await bash($, b, 'git merge fix/x')).toMatch(DECLINED.merge)
@@ -823,7 +823,7 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
   ]) {
     test(`a merge with no approval is refused in Mike's session: ${JSON.stringify(line)}`, async ($, on) => {
       const b = bench(on)
-      b.repos['/repo'] = { head: 'c1', pushed: 'c1' }
+      b.repos['/repo'] = { head: 'c1', pushed: 'c1', originUrl: HERE_URL }
       await session($)
       expect(await bash($, b, line)).toMatch(DECLINED.merge)
     })
@@ -831,7 +831,7 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
 
   test("a rebase pull into the default branch is refused in Mike's session as a merge and a history rewrite", async ($, on) => {
     const b = bench(on)
-    b.repos['/repo'] = { head: 'c1', pushed: 'c1' }
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', originUrl: HERE_URL }
     await session($)
     expect(await bash($, b, 'git pull --rebase')).toMatch(asks('merge into the default branch and history rewrite'))
   })
@@ -883,11 +883,11 @@ describe('AC3: a commit approves no push and no merge, and each gets its own', (
 
   test('with no origin/HEAD, the branch HEAD is on counts as the default, so a trunk merge asks', async ($, on) => {
     const b = bench(on)
-    b.repos['/repo'] = { head: 'c1', pushed: 'c1', branch: 'trunk' }
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', originUrl: HERE_URL, branch: 'trunk' }
     await session($)
     expect(await bash($, b, 'git merge fix/x')).toMatch(DECLINED.merge)
     expect(await bash($, b, 'git pull')).toMatch(DECLINED.merge)
-    b.repos['/repo'] = { head: 'c1', pushed: 'c1', branch: 'trunk', originHead: 'develop' }
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', originUrl: HERE_URL, branch: 'trunk', originHead: 'develop' }
     expect(await bash($, b, 'git merge fix/x')).toBeUndefined()
   })
 

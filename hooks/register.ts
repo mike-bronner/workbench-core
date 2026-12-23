@@ -178,6 +178,7 @@ import {
   dirOf,
   dirsOf,
   gitPlacesOf,
+  ghPlacesOf,
   headsOf,
   isDefaultBranch,
   isPaidByPick,
@@ -731,6 +732,27 @@ async function pendingReleaseOf($: EngineInterface, command: string): Promise<Pe
   if (release === undefined) return undefined
   const top = release.repo === origin ? await gitOut($, cwd, ['rev-parse', '--show-toplevel']) : undefined
   return { ...release, names: top === undefined ? [release.repo] : [release.repo, top] }
+}
+
+async function ghRepoAt($: EngineInterface, dir: string): Promise<string | undefined> {
+  const resolved = entriesOf(await configOf($, dir, '^remote\\..*\\.gh-resolved$'))
+  const remotes = await remotesOf($, dir)
+  if (resolved === undefined || remotes === undefined) return undefined
+  const names = resolved.length > 0 ? resolved.map(entry => /^remote\.(.+)\.gh-resolved base$/.exec(entry)?.[1]) : remotes.filter(remote => originRepoOf(remote.url) !== undefined).map(remote => remote.name)
+  const [name] = names
+  return names.length === 1 && name !== undefined ? originRepoOf(remotes.find(remote => remote.name === name)?.url) : undefined
+}
+
+async function boundMergeTargetsOf($: EngineInterface, targets: readonly MergeTarget[], line: string): Promise<MergeTarget[]> {
+  if (!targets.some(target => target.isGh && target.repo === undefined)) return [...targets]
+  const env = (await $.env.get('GH_REPO')) ?? ''
+  const home = await $.env.get('HOME')
+  const cwd = await $.session.cwd()
+  const dirs = ghPlacesOf(line).flatMap(moves => dirsOf(moves, cwd, home))
+  const repos = env !== '' ? [repoSlugOf(env)] : await Promise.all(dirs.map(dir => (dir?.startsWith('/') ? ghRepoAt($, dir) : undefined)))
+  const [repo] = repos
+  const bound = repos.length > 0 && repo !== undefined && repos.every(each => each === repo) ? repo : null
+  return targets.map(target => (target.isGh && target.repo === undefined ? { ...target, repo: bound } : target))
 }
 
 async function askRefusal($: EngineInterface, missing: readonly Gated[], command: string, dir: string, isApart = false): Promise<string> {
@@ -2953,7 +2975,9 @@ export const register: Register = on => {
       const dir = dirOf(steps, await $.session.cwd(), await $.env.get('HOME'))
       const isPaid = approval !== 'none' && isPaidByPick(committed, intoDefault, approval, request)
       if ((isPaid && approval.action === 'merge') || (isLinePaid && approval.kept === 'merge' && intoDefault > 0)) {
-        const target = mergeTargetRefusalOf(approval.names, mergeTargets)
+        const bound = await boundMergeTargetsOf($, mergeTargets, e.command)
+        const here = bound.some(each => each.isGh) ? await ghRepoAt($, await $.session.cwd()) : undefined
+        const target = mergeTargetRefusalOf(approval.names, bound, here)
         if (target !== undefined) return { deny: target }
       }
       const rewriteDir = isLinePaid && approval.action === 'rewrite' ? rewriteDirsOf(e.command)[0] : undefined

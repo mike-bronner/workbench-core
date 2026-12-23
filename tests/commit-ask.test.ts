@@ -685,13 +685,13 @@ describe('AC5: a merge pick binds to the remote, the subject and the base its qu
   test('the destination of the question is not a branch it approves', () => {
     const names = mergeNamesOf([{ question: 'Merge PR 12 into main?' }])
     expect(mergeTargetRefusalOf(names, mergesOf('git merge main').targets)).toBe(MERGE_TARGET_REFUSAL)
-    expect(mergeTargetRefusalOf(names, mergesOf('gh pr merge 12').targets)).toBeUndefined()
+    expect(mergeTargetRefusalOf(names, mergesOf('gh pr merge 12').targets.map(target => ({ ...target, repo: 'o/r' })), 'o/r')).toBeUndefined()
     expect(names.bases).toEqual(['main'])
   })
 
   test('the REST branch merge needs both its head and its base named', () => {
     const names = mergeNamesOf([{ question: 'Merge feat into main?' }])
-    expect(mergeTargetRefusalOf(names, mergesOf('gh api repos/o/r/merges -f base=main -f head=feat').targets)).toBeUndefined()
+    expect(mergeTargetRefusalOf(names, mergesOf('gh api repos/o/r/merges -f base=main -f head=feat').targets, 'o/r')).toBeUndefined()
     expect(mergeTargetRefusalOf(names, mergesOf('gh api repos/o/r/merges -f base=release -f head=feat').targets)).toBe(MERGE_TARGET_REFUSAL)
     expect(mergeTargetRefusalOf(names, mergesOf('gh api repos/o/r/merges -f head=feat').targets)).toBe(MERGE_TARGET_REFUSAL)
   })

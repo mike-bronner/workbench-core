@@ -80,10 +80,12 @@ export const MERGE_TARGET_REFUSAL =
   'approves that pull request in that repository only. To merge anything else, ask him again.'
 
 export const MERGE_HERE_REFUSAL =
-  'This merge was refused: the gate cannot read this session\'s own repository, because its clone has two GitHub ' +
-  'remotes and no gh repo set-default, or git cannot list its remotes. So a pull request number the question wrote ' +
-  'alone matches no repository. The pick stays unused. Ask Mike again and name the pull request as owner/repo#12 ' +
-  'or by its URL, or have him run gh repo set-default in this clone.'
+  'This merge was refused: the gate cannot read this session\'s own repository, so a pull request number or a ' +
+  'branch the question wrote alone matches no repository. That happens, for example, when the project folder is no ' +
+  'clone of a GitHub repository, when its clone has several GitHub remotes and no gh repo set-default, or when git ' +
+  'cannot list its remotes. The pick stays unused. Ask Mike again and name the pull request by its number with its ' +
+  'repository, as owner/repo#12 or by its URL, then merge it by that number. For a branch that is the only route. ' +
+  'In a clone with several GitHub remotes, gh repo set-default there also lets a number or a branch written alone match.'
 
 export const MERGE_REPO_REFUSAL =
   'This merge was refused: the gate cannot read which repository it acts on, so it cannot tell whether ' +

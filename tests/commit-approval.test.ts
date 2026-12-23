@@ -2926,6 +2926,26 @@ describe('in Mike\'s own turn a merge pick binds to the repository its question 
     expect(MERGE_HERE_REFUSAL).toContain('owner/repo#12')
     expect(MERGE_HERE_REFUSAL).toContain('gh repo set-default')
     expect(MERGE_HERE_REFUSAL).toContain('The pick stays unused.')
+    expect(MERGE_HERE_REFUSAL).toContain('a pull request number or a branch the question wrote alone')
+    expect(MERGE_HERE_REFUSAL).toContain('the project folder is no clone of a GitHub repository')
+    expect(MERGE_HERE_REFUSAL).toContain('For a branch that is the only route.')
+    expect(MERGE_HERE_REFUSAL).toContain('In a clone with several GitHub remotes, gh repo set-default')
+  })
+
+  test('a project folder that is no repository reads as an unread own repository, for a pull request and for a branch, and the pick stays unused', async ($, on) => {
+    const b = world(on)
+    b.root = '/norepo'
+    b.cwd = '/norepo'
+    await session($)
+    await pick($, b, 'Merge it', [PR_QUESTION])
+    expect(await bash($, b, 'cd /repo && gh pr merge 12')).toBe(MERGE_HERE_REFUSAL)
+    b.root = '/repo'
+    expect(await bash($, b, 'cd /repo && gh pr merge 12')).toBeUndefined()
+    b.root = '/norepo'
+    await pick($, b, 'Merge it', [question('Merge feat into main?', ['Merge it', 'Open a PR'])])
+    expect(await bash($, b, 'gh pr merge feat -R o/r')).toBe(MERGE_HERE_REFUSAL)
+    b.root = '/repo'
+    expect(await bash($, b, 'gh pr merge feat -R o/r')).toBeUndefined()
   })
 
   test('a gh line records the folder moves before it', () => {

@@ -599,6 +599,7 @@ describe('the working rules on commits and code comments', () => {
     expect(RULES).toContain("How a feature branch lands, a pull request or a local merge into the default branch, is the user's choice.")
     expect(RULES).toContain('In the user\'s own turn, a push that is no ordinary push, merge into the default branch')
     expect(RULES).toContain('A merge pick approves only the pull request number or branch its question named. A number written alone means that pull request in this repository only, and one written as `owner/repo#<number>` or as a pull request URL means that pull request in that repository only.')
+    expect(RULES).toContain('There an unused merge pick approves one plain `gh pr merge` of the pull request its question named, in this repository when the question wrote its number alone and in the repository the question wrote with that number otherwise, or one `git merge` of the branch it named')
     expect(RULES).toContain('A pull request merge whose repository the gate cannot read is refused, and the pick stays unused. Only the user\'s own next prompt ends a pick not yet used.')
     expect(RULES).not.toContain('A pick never approves a release.')
     expect(RULES).not.toContain('the push of that commit')

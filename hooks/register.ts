@@ -746,12 +746,16 @@ async function pickedReleaseOf($: EngineInterface, approval: Approval, command: 
   return approval !== 'none' && approval.release !== undefined ? pendingReleaseOf($, command) : undefined
 }
 
-async function commitGuardOf($: EngineInterface, command: unknown, agentId: string | undefined, sessionAttended: boolean | undefined, isPlainFree: boolean): Promise<string | undefined> {
+async function commitGuardOf($: EngineInterface, command: unknown, agentId: string | undefined, sessionAttended: boolean | undefined, isPlainFree: boolean, isGatedLane: boolean): Promise<string | undefined> {
   const line = typeof command === 'string' ? command : ''
   const lane = await $.workbench.callerLane(agentId === undefined ? {} : { agentId }).catch(() => undefined)
-  const isUnattended = sessionAttended !== true || !(await read($, turnAttended))
-  return commitVerdict(parseShell(line), line, { lane, isUnattended, isPlainFree })?.deny
+  const isTurnUnattended = sessionAttended === true && !(await read($, turnAttended))
+  const isUnattended = sessionAttended !== true || isTurnUnattended
+  const isMergePicked = isGatedLane && isTurnUnattended && isMergePick(await read($, commitApproval))
+  return commitVerdict(parseShell(line), line, { lane, isUnattended, isPlainFree, isTurnUnattended, isMergePicked })?.deny
 }
+
+const isMergePick = (approval: Approval): boolean => approval !== 'none' && approval.action === 'merge' && approval.line === undefined && approval.release === undefined
 
 async function isSubAgentCaller($: EngineInterface, agentId: string | undefined): Promise<boolean> {
   const lane = await $.workbench.callerLane(agentId === undefined ? {} : { agentId }).catch(() => undefined)
@@ -2826,7 +2830,7 @@ export const register: Register = on => {
     const pushReading: PushReading = e.tool === 'Bash' ? await pushReadingOf($, plainCallsOf(e.command, 'push'), held).catch(() => 'other' as const) : 'none'
     if (typeof pushReading === 'object') return { deny: pushReading.refusal }
     const isPlainFree = e.tool === 'Bash' && (pushReading === 'none' || pushReading === 'ordinary') && plainCallsOf(e.command, 'commit') !== undefined
-    const guarded = e.tool === 'Bash' ? await commitGuardOf($, e.command, e.agentId, sessionAttended, isPlainFree).catch(() => FAILED_REFUSAL.deny) : undefined
+    const guarded = e.tool === 'Bash' ? await commitGuardOf($, e.command, e.agentId, sessionAttended, isPlainFree, isGatedLane).catch(() => FAILED_REFUSAL.deny) : undefined
     if (guarded !== undefined) return { deny: guarded }
     const tagged = e.tool === 'Bash' && pushReading === 'other' ? await tagRefusalOf($, e.command, isGatedLane).catch(() => followTagsRefusalOf(undefined)) : undefined
     if (tagged !== undefined) return { deny: tagged }

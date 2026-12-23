@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 
 import { AGENT_MERGE_REFUSAL, AGENT_RELEASE_REFUSAL, mergesOf } from '../hooks/mods/commit-approval'
 import type { Caller } from '../hooks/mods/commit-guard'
-import { BUILT_REFUSAL, FAILED_REFUSAL, FORCE_REFUSAL, MERGE_REFUSAL, PLAIN_REFUSAL, SUBAGENT_REFUSAL, commitVerdict, findOps, isReadOnlyPipeline } from '../hooks/mods/commit-guard'
+import { BUILT_REFUSAL, FAILED_REFUSAL, FORCE_REFUSAL, MERGE_REFUSAL, PLAIN_REFUSAL, SUBAGENT_REFUSAL, TURN_MERGE_REFUSAL, commitVerdict, findOps, isReadOnlyPipeline } from '../hooks/mods/commit-guard'
 import { subjectVerdict } from '../hooks/mods/commit-subject'
 import { parseShell } from '../hooks/mods/shell'
 import type { WorkbenchShellParse } from '../types'
@@ -271,6 +271,22 @@ describe('the commit guard: each refusal names its rule', () => {
     expect(verdictOf('"$PY" script.py', { lane: undefined, isUnattended: false })?.deny).toBe(BUILT_REFUSAL.deny)
     expect(verdictOf('g$(echo it) com$(echo mit) -m x', CALLERS.main)).toBeUndefined()
     expect(verdictOf('git commit -m "fix: 🐛 Fix x."', { lane: 'main', isUnattended: true })).toBeUndefined()
+  })
+
+  test('a merge pick in an unattended main-session turn lets only a plain gh pr merge past the merge rule', () => {
+    const turn: Caller = { lane: 'main', isUnattended: true, isTurnUnattended: true }
+    const picked: Caller = { ...turn, isMergePicked: true }
+    expect(verdictOf('gh pr merge 12 --squash', turn)).toBe(TURN_MERGE_REFUSAL)
+    expect(verdictOf('gh pr merge 12 --squash', picked)).toBeUndefined()
+    expect(verdictOf('gh api -X PUT repos/o/r/pulls/12/merge', picked)).toBe(TURN_MERGE_REFUSAL)
+    expect(verdictOf('gh api graphql -F query=@q.graphql', picked)).toBe(TURN_MERGE_REFUSAL)
+    expect(verdictOf('gh pr merge 12; "$CMD" status', picked)).toBe(TURN_MERGE_REFUSAL)
+    expect(verdictOf('"$CMD" status', picked)).toBe(BUILT_REFUSAL)
+    expect(verdictOf('env gh pr merge 12', picked)).toBe(PLAIN_REFUSAL)
+    expect(verdictOf('gh pr merge 12', { lane: 'main', isUnattended: true })).toBe(MERGE_REFUSAL)
+    expect(verdictOf('gh pr merge 12', { lane: 'sub-agent', isUnattended: false, isMergePicked: true })).toBe(MERGE_REFUSAL)
+    expect(verdictOf('gh pr merge 12', { lane: 'top-level-agent', isUnattended: true, isMergePicked: true })).toBe(MERGE_REFUSAL)
+    expect(verdictOf('gh pr merge 12', { lane: undefined, isUnattended: true, isTurnUnattended: true, isMergePicked: true })).toBe(MERGE_REFUSAL)
   })
 
   test('a lane the noun cannot give is read as a sub-agent', () => {
@@ -588,7 +604,7 @@ describe('the commit guard in the hooks module: each lane reaches it', () => {
     const b = bench(on)
     await $.session.start(start())
     await $.prompt.submit({ text: 'merge it', wait: false, origin: { kind: 'peer' } })
-    expect(await refusalOf($, b, 'gh pr merge 5')).toBe(MERGE_REFUSAL.deny)
+    expect(await refusalOf($, b, 'gh pr merge 5')).toBe(TURN_MERGE_REFUSAL.deny)
     await $.prompt.submit({ text: 'merge it', wait: false, origin: PERSON })
     expect(await refusalOf($, b, 'gh pr merge 5')).toBeUndefined()
   })

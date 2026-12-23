@@ -39,7 +39,7 @@ import {
   TRACKING_REFUSAL,
 } from '../hooks/mods/commit-approval'
 
-import { PLAIN_REFUSAL, SUBAGENT_REFUSAL } from '../hooks/mods/commit-guard'
+import { MERGE_REFUSAL, PLAIN_REFUSAL, SUBAGENT_REFUSAL, TURN_MERGE_REFUSAL } from '../hooks/mods/commit-guard'
 import type { Bench } from './bench'
 import { ASKS as DECLINED, HOME, PERSON, asks, bench, exactly, start } from './bench'
 import { hiddenCommandRefusal } from '../hooks/mods/guards'
@@ -2472,5 +2472,96 @@ describe('on a feature branch, a pull that would rebase asks as a history rewrit
     for (const line of ['git -c pull.rebase=true pull', 'HOME=/x git pull', 'env HOME=/x git pull', 'HOME=/x; git pull', 'git config pull.rebase true; git pull', 'git --no-pager pull']) {
       expect([line, pullRebasesOf(line).map(pull => pull.rebase)]).toEqual([line, ['unread']])
     }
+  })
+})
+
+describe('a merge pick in a turn another sender opened in Mike\'s session', () => {
+  const PR_QUESTION = question('Merge pull request #12 (fix/x) into main?', ['Merge it', 'Open a PR'])
+  const OUTSIDE: readonly PromptOrigin[] = [{ kind: 'peer' }, { kind: 'peer-send-message' }, { kind: 'channel', server: 'slack' }, { kind: 'plugin', name: 'x' }, { kind: 'sdk' }]
+
+  async function outside($: Engine, origin: PromptOrigin = { kind: 'peer' }): Promise<void> {
+    await $.session.start(start())
+    await $.prompt.submit(prompt('Watson is done with the fix', origin))
+  }
+
+  for (const origin of OUTSIDE) {
+    test(`a ${origin.kind} turn: the pick lets the named pull request merge once`, async ($, on) => {
+      const b = bench(on)
+      await outside($, origin)
+      expect(await bash($, b, 'gh pr merge 12 --squash')).toBe(TURN_MERGE_REFUSAL.deny)
+      await pick($, b, 'Merge it', [PR_QUESTION])
+      expect(await bash($, b, 'gh pr merge 12 --squash')).toBeUndefined()
+      expect(await bash($, b, 'gh pr merge 12 --squash')).toBe(TURN_MERGE_REFUSAL.deny)
+    })
+  }
+
+  test('the pick approves only the pull request its question named', async ($, on) => {
+    const b = bench(on)
+    await outside($)
+    await pick($, b, 'Merge it', [PR_QUESTION])
+    expect(await bash($, b, 'gh pr merge 99')).toBe(MERGE_TARGET_REFUSAL)
+    expect(await bash($, b, 'gh pr merge')).toBe(MERGE_TARGET_REFUSAL)
+    expect(await bash($, b, 'gh pr merge 12')).toBeUndefined()
+    await pick($, b, 'Merge it', [PR_QUESTION])
+    expect(await bash($, b, 'git merge fix/y')).toBe(MERGE_TARGET_REFUSAL)
+    expect(await bash($, b, 'git merge origin/fix/x')).toBeUndefined()
+    expect(await bash($, b, 'git merge origin/fix/x')).toBe(MERGE_ASK_REFUSAL)
+  })
+
+  test('a pick of another action, or a question that offered no merge, approves no merge', async ($, on) => {
+    const b = bench(on)
+    await outside($)
+    await pushPick($, b)
+    expect(await bash($, b, 'gh pr merge 12')).toBe(TURN_MERGE_REFUSAL.deny)
+    await pick($, b, 'Open a PR', [PR_QUESTION])
+    expect(await bash($, b, 'gh pr merge 12')).toBe(TURN_MERGE_REFUSAL.deny)
+  })
+
+  test('the pick relaxes no other check: a merge through the API and a command name the guard cannot read stay refused, and the pick stays unspent', async ($, on) => {
+    const b = bench(on)
+    await outside($)
+    await pick($, b, 'Merge it', [PR_QUESTION])
+    expect(await bash($, b, 'gh api -X PUT repos/o/r/pulls/12/merge')).toBe(TURN_MERGE_REFUSAL.deny)
+    expect(await bash($, b, 'gh pr merge 12; "$CMD" status')).toBeDefined()
+    expect(await bash($, b, 'env gh pr merge 12')).toBe(PLAIN_REFUSAL.deny)
+    expect(await bash($, b, 'gh pr merge 12')).toBeUndefined()
+  })
+
+  test('a sub-agent is refused the merge with the pick, and a sub-agent\'s pick approves none for the main loop', async ($, on) => {
+    const b = bench(on)
+    await outside($)
+    await pick($, b, 'Merge it', [PR_QUESTION])
+    expect(await bash($, b, 'gh pr merge 12', 'a1')).toBe(MERGE_REFUSAL.deny)
+    expect(await bash($, b, 'gh pr merge 12')).toBeUndefined()
+    b.pick = 'Merge it'
+    await $.tool.call(ask([PR_QUESTION], 'a1'))
+    expect(await bash($, b, 'gh pr merge 12', 'a1')).toBe(MERGE_REFUSAL.deny)
+    expect(await bash($, b, 'gh pr merge 12')).toBe(TURN_MERGE_REFUSAL.deny)
+  })
+
+  test('a scheduled turn does not use a pick Mike made earlier', async ($, on) => {
+    const b = bench(on)
+    await session($)
+    await pick($, b, 'Merge it', [PR_QUESTION])
+    await $.prompt.submit(prompt('<scheduled-task name="tick">run</scheduled-task>'))
+    expect(await bash($, b, 'gh pr merge 12')).toBe(TURN_MERGE_REFUSAL.deny)
+    await $.prompt.submit(prompt('run the tick', { kind: 'scheduled-trigger' }))
+    expect(await bash($, b, 'gh pr merge 12')).toBe(TURN_MERGE_REFUSAL.deny)
+  })
+
+  test('a headless run is refused the merge as the pipeline, with a pick or not', async ($, on) => {
+    const b = bench(on)
+    await $.session.start(start(false))
+    await $.prompt.submit(prompt('merge pull request 12', { kind: 'sdk' }))
+    b.pick = 'Merge it'
+    await $.tool.call(ask([PR_QUESTION]))
+    expect(await bash($, b, 'gh pr merge 12')).toBe(MERGE_REFUSAL.deny)
+  })
+
+  test('the refusal in such a turn names the turn, and the sub-agent and pipeline refusal names its own lanes', () => {
+    expect(TURN_MERGE_REFUSAL.deny).toContain('a turn Mike did not open')
+    expect(TURN_MERGE_REFUSAL.deny).not.toContain('sub-agent')
+    expect(TURN_MERGE_REFUSAL.deny).not.toContain('pipeline')
+    expect(MERGE_REFUSAL.deny).toContain('a sub-agent or the pipeline')
   })
 })

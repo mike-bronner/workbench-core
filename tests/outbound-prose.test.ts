@@ -7,7 +7,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-import { MERGE_REFUSAL } from '../hooks/mods/commit-guard'
+import { MERGE_REFUSAL, TURN_MERGE_REFUSAL } from '../hooks/mods/commit-guard'
 import { GUARDED, hiddenCommandRefusal } from '../hooks/mods/guards'
 import { EXPANDED_BODY, MOVED_BODY, UNREAD_BODY, bashBodies, isProseTool, proseFindings } from '../hooks/mods/outbound-prose'
 import { parseShell } from '../hooks/mods/shell'
@@ -114,7 +114,7 @@ describe('the outbound prose guard', () => {
     b.files.set('/repo/q.graphql', `query { viewer { login } } # ${SEMI}`)
     expect(await refusal($, b, bash('gh api graphql -F query=@m.graphql'))).toContain('Split it.')
     expect(await refusal($, b, bash(`gh api graphql -F query=@- <<'EOF'\n${mutation}\nEOF`))).toContain('Split it.')
-    expect(await refusal($, b, bash('gh api graphql -F query=@q.graphql'))).toBe(MERGE_REFUSAL.deny)
+    expect(await refusal($, b, bash('gh api graphql -F query=@q.graphql'))).toBe(TURN_MERGE_REFUSAL.deny)
     expect(await refusal($, b, bash(`gh api graphql -F query=@- <<'EOF'\nquery { a } # ${SEMI}\nEOF`))).toBeUndefined()
   })
 
@@ -323,7 +323,7 @@ describe('the outbound prose guard', () => {
       expect([command, deny?.includes(fix)]).toEqual([command, true])
     }
     for (const command of [`gh api graphql -F query=@q.graphql -f text='${SEMI}'`, `gh api graphql -F query=@m.graphql -f subjectId=I_1 -f text='${CLEAN}'`]) {
-      expect([command, await refusal($, b, bash(command))]).toEqual([command, MERGE_REFUSAL.deny])
+      expect([command, await refusal($, b, bash(command))]).toEqual([command, TURN_MERGE_REFUSAL.deny])
     }
     for (const command of [
       `gh api graphql -f query='query { viewer { login } }' -f text='${SEMI}'`,

@@ -188,6 +188,7 @@ import {
   pickOf,
   refOf,
   requestedCallsOf,
+  isPlainPrMergeLine,
   plainCallsOf,
   pushStatementsOf,
   readLine,
@@ -751,8 +752,10 @@ async function commitGuardOf($: EngineInterface, command: unknown, agentId: stri
   const lane = await $.workbench.callerLane(agentId === undefined ? {} : { agentId }).catch(() => undefined)
   const isTurnUnattended = sessionAttended === true && !(await read($, turnAttended))
   const isUnattended = sessionAttended !== true || isTurnUnattended
-  const isMergePicked = isGatedLane && isTurnUnattended && isMergePick(await read($, commitApproval))
-  return commitVerdict(parseShell(line), line, { lane, isUnattended, isPlainFree, isTurnUnattended, isMergePicked })?.deny
+  const turn = !isTurnUnattended ? undefined : (await read($, turnScheduled)) ? ('scheduled' as const) : ('outside' as const)
+  const isMergePicked =
+    isGatedLane && turn === 'outside' && isPlainPrMergeLine(line) && (await $.env.get('GH_REPO')) === undefined && isMergePick(await read($, commitApproval))
+  return commitVerdict(parseShell(line), line, { lane, isUnattended, isPlainFree, ...(turn === undefined ? {} : { turn }), isMergePicked })?.deny
 }
 
 const isMergePick = (approval: Approval): boolean => approval !== 'none' && approval.action === 'merge' && approval.line === undefined && approval.release === undefined

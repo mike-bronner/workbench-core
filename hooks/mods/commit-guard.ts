@@ -1,7 +1,7 @@
 import type { WorkbenchCallerLane as CallerLane, WorkbenchShellParse as ShellParse, WorkbenchShellStatement as Statement, WorkbenchShellUnknown } from '../../types'
 import { expandingOf, isExpandedAt } from './shell'
 
-export type Caller = { lane: CallerLane | undefined; isUnattended: boolean; isPlainFree?: boolean; isTurnUnattended?: boolean; isMergePicked?: boolean }
+export type Caller = { lane: CallerLane | undefined; isUnattended: boolean; isPlainFree?: boolean; turn?: 'outside' | 'scheduled'; isMergePicked?: boolean }
 
 type Op = 'commit' | 'push' | 'merge'
 
@@ -11,7 +11,6 @@ type Found = {
   ops: Set<Op>
   isForce: boolean
   isHidden: boolean
-  isOtherMerge: boolean
 }
 
 const W = '[^A-Za-z0-9_.-]'
@@ -336,7 +335,7 @@ function quotesOnly(s: Statement): boolean {
   return text !== undefined && !runsAsShell(text)
 }
 
-type Read = { ops: Op[]; isForce: boolean; isHidden: boolean; code: string[]; isUnread: boolean; isPrMerge?: boolean }
+type Read = { ops: Op[]; isForce: boolean; isHidden: boolean; code: string[]; isUnread: boolean }
 
 function readGit(s: Statement): Read {
   const read: Read = { ops: [], isForce: false, isHidden: false, code: [], isUnread: false }
@@ -386,10 +385,7 @@ function readGh(s: Statement): Read {
   const sub = (s.args[at] ?? '').toLowerCase()
   const rest = s.args.slice(at + 1)
   if (sub === 'pr' && isBuilt(rest[0] ?? '')) read.isUnread = true
-  if (sub === 'pr' && rest.some(arg => arg.toLowerCase() === 'merge')) {
-    read.ops.push('merge')
-    read.isPrMerge = true
-  }
+  if (sub === 'pr' && rest.some(arg => arg.toLowerCase() === 'merge')) read.ops.push('merge')
   const isLiteralMerge = sub === 'api' && rest.some(arg => /pulls\/[^\s/]+\/merge(?![A-Za-z0-9_/-])/i.test(arg) || /(?:^|\/)repos\/\S+\/merges(?:\?|$)/i.test(arg))
   if (sub === 'api' && isUnreadGraphql(s, rest)) read.ops.push('merge')
   if (sub === 'api' && [...rest, ...s.heredocs.map(h => h.body)].some(word => MERGE_MUTATION.test(word))) {
@@ -413,12 +409,11 @@ function isPlain(s: Statement): boolean {
 }
 
 export function findOps(parse: ShellParse, line: string): Found {
-  const found: Found = { ops: new Set(), isForce: false, isHidden: false, isOtherMerge: false }
-  const add = (ops: Iterable<Op>, isHidden: boolean, isPrMerge = false) => {
+  const found: Found = { ops: new Set(), isForce: false, isHidden: false }
+  const add = (ops: Iterable<Op>, isHidden: boolean) => {
     for (const op of ops) {
       found.ops.add(op)
       if (isHidden) found.isHidden = true
-      if (op === 'merge' && !isPrMerge) found.isOtherMerge = true
     }
   }
   const all: Op[] = ['commit', 'push', 'merge']
@@ -445,7 +440,7 @@ export function findOps(parse: ShellParse, line: string): Found {
     }
     if (s.name === 'git' || s.name === 'git-commit' || s.name === 'git-push' || s.name === 'gh') {
       const read = s.name === 'gh' ? readGh(s) : readGit(s)
-      add(read.ops, read.isHidden || !isPlain(s), read.isPrMerge === true)
+      add(read.ops, read.isHidden || !isPlain(s))
       if (read.isForce) found.isForce = true
       if (read.isUnread) add(all, true)
       if (read.code.length > 0) {
@@ -497,7 +492,12 @@ export const MERGE_REFUSAL = refusal(
 
 export const TURN_MERGE_REFUSAL = refusal(
   'a pull request merge in a turn Mike did not open.',
-  `A peer session, a channel, an SDK host, a plugin or a scheduled task opened this turn, so no request of Mike's covers a merge. In a turn a scheduled task did not open, a merge pick Mike makes in AskUserQuestion approves one plain gh pr merge of the pull request its question named. Ask him that landing question on its own, naming the pull request, then run the same plain line. Otherwise report that the pull request is ready to merge, and stop. Do not look for another route to a merge. ${READS}`,
+  `A peer session, a channel, an SDK host or a plugin opened this turn, so no request of Mike's covers a merge. Here a merge pick Mike makes in AskUserQuestion approves one plain gh pr merge of the pull request its question named, in this repository: the number and at most --merge, --squash, --rebase or --delete-branch, alone on its line, with no -R, URL or cd. Ask him that landing question on its own, naming the pull request, then run that plain line. Otherwise report that the pull request is ready to merge, and stop. Do not look for another route to a merge. ${READS}`,
+)
+
+export const SCHEDULED_MERGE_REFUSAL = refusal(
+  'a scheduled turn does not merge a pull request.',
+  `A scheduled task opened this turn, and a scheduled turn merges nothing, with a pick or without one. Report that the pull request is ready to merge, and stop. Do not look for another route to a merge. ${READS}`,
 )
 
 export const SUBAGENT_REFUSAL = refusal(
@@ -531,8 +531,11 @@ export function commitVerdict(parse: ShellParse, line: string, caller: Caller): 
   const found = findOps(parse, line)
   const isUnwatched = caller.lane === 'sub-agent' || caller.lane === undefined || caller.isUnattended
   if (found.isForce) return FORCE_REFUSAL
-  const isPicked = caller.lane === 'main' && caller.isMergePicked === true && !found.isOtherMerge
-  if (found.ops.has('merge') && (caller.lane !== 'main' || caller.isUnattended) && !isPicked) return caller.lane === 'main' && caller.isTurnUnattended === true ? TURN_MERGE_REFUSAL : MERGE_REFUSAL
+  const isPicked = caller.lane === 'main' && caller.turn === 'outside' && caller.isMergePicked === true
+  if (found.ops.has('merge') && (caller.lane !== 'main' || caller.isUnattended) && !isPicked) {
+    if (caller.lane !== 'main' || caller.turn === undefined) return MERGE_REFUSAL
+    return caller.turn === 'scheduled' ? SCHEDULED_MERGE_REFUSAL : TURN_MERGE_REFUSAL
+  }
   const writes = found.ops.has('commit') || found.ops.has('push')
   if (writes && caller.lane !== 'main' && caller.lane !== 'top-level-agent' && (caller.isPlainFree !== true || found.isHidden)) return SUBAGENT_REFUSAL
   if (found.ops.size > 0 && found.isHidden) return PLAIN_REFUSAL

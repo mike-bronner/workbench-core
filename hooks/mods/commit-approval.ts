@@ -1837,6 +1837,12 @@ export function pushStatementsOf(line: string): PushStatement[] {
     })
 }
 
+export function isPlainPrMergeLine(line: string): boolean {
+  const parse = parseShell(line)
+  const [st, ...more] = parse.statements
+  return parse.unknowns.length === 0 && st !== undefined && more.length === 0 && callOf(st)?.action === 'merge'
+}
+
 export function requestedCallsOf(line: string, request: readonly Action[]): RequestedCall[] | undefined {
   const parse = parseShell(line)
   if (parse.unknowns.length > 0 || parse.statements.length === 0) return undefined

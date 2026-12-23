@@ -75,9 +75,15 @@ export const MERGE_TARGET_REFUSAL =
   'This merge was refused: it does not merge the pull request or branch Mike\'s ' +
   'merge pick named, in the repository its question named. A merge pick approves only the pull request number or the ' +
   'branch its question named, so write that number or branch on the line, such ' +
-  'as `gh pr merge 12` or `git merge fix/x`. A pull request merge must act on this repository, ' +
-  'or on the one the question named as owner/repo#12, as "repository owner/repo" or by the pull request URL. ' +
-  'To merge anything else, ask him again.'
+  'as `gh pr merge 12` or `git merge fix/x`. A number the question writes alone, such as PR 12, ' +
+  'approves that pull request in this repository only. A number it writes as owner/repo#12, or a pull request URL, ' +
+  'approves that pull request in that repository only. To merge anything else, ask him again.'
+
+export const MERGE_HERE_REFUSAL =
+  'This merge was refused: the gate cannot read this session\'s own repository, because its clone has two GitHub ' +
+  'remotes and no gh repo set-default, or git cannot list its remotes. So a pull request number the question wrote ' +
+  'alone matches no repository. The pick stays unused. Ask Mike again and name the pull request as owner/repo#12 ' +
+  'or by its URL, or have him run gh repo set-default in this clone.'
 
 export const MERGE_REPO_REFUSAL =
   'This merge was refused: the gate cannot read which repository it acts on, so it cannot tell whether ' +
@@ -603,7 +609,7 @@ const ASK_HOW: Readonly<Record<Gated, string>> = {
   merge:
     'Name the pull request number or the branch it merges in plain words, such as "Merge PR 12 into main?", recommend a pull request, and offer "Merge it". ' +
     'For a pull request of another repository, name it as owner/repo#12 or by its URL. ' +
-    'A merge pick approves one merge of what its question names, in this repository unless the question names another.',
+    'A merge pick approves one merge of what its question names. A number written alone means this repository, and one written as owner/repo#12 or a URL means that repository.',
   release: LINE_HOW,
   rewrite: LINE_HOW,
   alias: LINE_HOW,
@@ -1062,7 +1068,6 @@ const GH_MERGE_LONG: Readonly<Record<string, boolean>> = {
 }
 const PR_URL = /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/(\d+)(?:[/?#].*)?$/i
 const API_REPO = /(?:^|\/)repos\/([^/\s]+)\/([^/\s]+)\/(?:pulls\/[^\s/]+\/merge|merges)/i
-const REPO_PLACEHOLDER = /^(?:\{owner\}|:owner)$/
 const GIT_MERGE_VALUES: ReadonlySet<string> = new Set(['-m', '-F', '--file', '-s', '--strategy', '-X', '--strategy-option', '--into-name', '--cleanup'])
 const MERGED_VALUES: Readonly<Record<'merge' | 'pull', { short: string; long: readonly string[] }>> = {
   merge: { short: 'mFsX', long: ['--message', '--file', '--strategy', '--strategy-option', '--into-name', '--cleanup'] },
@@ -1156,7 +1161,7 @@ const apiRepoOf = (words: readonly string[]): { repo?: string | null } => {
   const match = words.map(word => API_REPO.exec(word)).find(found => found !== null)
   if (match === undefined || match === null) return {}
   const [, owner = '', name = ''] = match
-  if (REPO_PLACEHOLDER.test(owner)) return {}
+  if (/^(?:\{owner\}|:owner)$/.test(owner) && /^(?:\{repo\}|:repo)$/.test(name)) return {}
   return { repo: /[$`{}:]/.test(`${owner}${name}`) ? null : (repoSlugOf(`${owner}/${name}`) ?? null) }
 }
 
@@ -1357,25 +1362,25 @@ export const isDefaultBranch = (branch: string | undefined, originHead: string |
   return branch.replace(/^refs\/heads\//, '').toLowerCase() === defaultNameOf(originHead)
 }
 
-export type MergeNames = { prs: readonly string[]; words: readonly string[]; bases?: readonly string[]; repos?: readonly string[] }
+export type RepoPr = { repo: string; pr: string }
+export type MergeNames = { prs: readonly string[]; words: readonly string[]; bases?: readonly string[]; pairs?: readonly RepoPr[] }
 
 const DESTINATION = /\b(?:into|onto|to|on|in)\s+[`"']?([A-Za-z0-9._/-]+)/gi
-const SLUG = '([A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+)'
-const NAMED_REPOS: readonly RegExp[] = [
-  new RegExp(`github\\.com\\/${SLUG}\\/pull\\/\\d+`, 'gi'),
-  new RegExp(`(?<![A-Za-z0-9._/-])${SLUG}#\\d+`, 'gi'),
-  new RegExp(`\\b(?:repository|repo)\\s+[\`"']?${SLUG}`, 'gi'),
-  new RegExp(`(?<![A-Za-z0-9._/-])${SLUG}[\`"']?\\s+(?:repository|repo)\\b`, 'gi'),
+const PAIRED: readonly RegExp[] = [
+  /github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/(\d+)/gi,
+  /(?<![A-Za-z0-9._/-])([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)#(\d+)\b/gi,
 ]
 
 export function mergeNamesOf(questions: unknown): MergeNames {
   const text = Array.isArray(questions) ? (questions as Question[]).map(question => `${textOf(question?.question)} ${textOf(question?.header)}`).join(' ') : ''
-  const prs = [...text.matchAll(/(?:#|\b(?:pr|pull request|pull)\s*#?|\/pull\/)(\d+)\b/gi)].map(match => match[1] as string)
+  const pairs = PAIRED.flatMap(pattern => [...text.matchAll(pattern)].map(match => ({ repo: (match[1] as string).toLowerCase(), pr: match[2] as string })))
+  const loose = PAIRED.reduce((rest, pattern) => rest.replace(pattern, ' '), text)
+  const prs = [...loose.matchAll(/(?:#|\b(?:pr|pull request|pull)\s*#?)(\d+)\b/gi)].map(match => match[1] as string)
   const bases = [...text.matchAll(DESTINATION)].map(match => (match[1] as string).replace(/[.]+$/, '').toLowerCase())
   const subject = text.replace(DESTINATION, ' ')
   const words = (subject.match(/[A-Za-z0-9._/-]+/g) ?? []).map(word => word.replace(/[.]+$/, '').toLowerCase())
-  const repos = NAMED_REPOS.flatMap(pattern => [...text.matchAll(pattern)].map(match => (match[1] as string).replace(/[.]+$/, '').toLowerCase()))
-  return { prs: [...new Set(prs)], words: [...new Set(words)], bases: [...new Set(bases)], repos: [...new Set(repos)] }
+  const unique = pairs.filter((pair, at) => pairs.findIndex(other => other.repo === pair.repo && other.pr === pair.pr) === at)
+  return { prs: [...new Set(prs)], words: [...new Set(words)], bases: [...new Set(bases)], pairs: unique }
 }
 
 const bare = (ref: string): string => ref.toLowerCase().replace(/^(?:origin|upstream)\//, '')
@@ -1387,11 +1392,16 @@ const isNamed = (target: MergeTarget, names: MergeNames): boolean => {
 }
 
 export function mergeTargetRefusalOf(names: MergeNames | undefined, targets: readonly MergeTarget[], here?: string): string | undefined {
-  if (names === undefined || targets.length === 0 || !targets.every(target => isNamed(target, names))) return MERGE_TARGET_REFUSAL
+  if (names === undefined || targets.length === 0) return MERGE_TARGET_REFUSAL
+  const pairs = names.pairs ?? []
+  const isNumbered = (target: MergeTarget) => pairs.some(pair => pair.pr === target.pr)
+  if (!targets.every(target => isNamed(target, names) || isNumbered(target))) return MERGE_TARGET_REFUSAL
   const gh = targets.filter(target => target.isGh)
-  const allowed = (names.repos ?? []).length > 0 ? (names.repos ?? []) : here === undefined ? [] : [here]
-  if (gh.some(target => typeof target.repo !== 'string') || (gh.length > 0 && allowed.length === 0)) return MERGE_REPO_REFUSAL
-  return gh.every(target => allowed.includes(target.repo as string)) ? undefined : MERGE_TARGET_REFUSAL
+  if (gh.some(target => typeof target.repo !== 'string')) return MERGE_REPO_REFUSAL
+  const unpaired = gh.filter(target => !pairs.some(pair => pair.pr === target.pr && pair.repo === target.repo))
+  if (unpaired.some(target => !isNamed(target, names))) return MERGE_TARGET_REFUSAL
+  if (unpaired.length > 0 && here === undefined) return MERGE_HERE_REFUSAL
+  return unpaired.every(target => target.repo === here) ? undefined : MERGE_TARGET_REFUSAL
 }
 
 const RELEASE_API = /(^|\/)releases(\/|$|\?)/

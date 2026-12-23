@@ -7,6 +7,7 @@ import {
   EARLY_RELEASE_REFUSAL,
   AGENT_MERGE_REFUSAL,
   MERGE_ASK_REFUSAL,
+  MERGE_HERE_REFUSAL,
   MERGE_REPO_REFUSAL,
   MERGE_TARGET_REFUSAL,
   MOVE_REFUSAL,
@@ -2731,7 +2732,7 @@ describe('in Mike\'s own turn a merge pick binds to the repository its question 
     })
   }
 
-  for (const named of ['Merge other/repo#12 into main?', 'Merge https://github.com/other/repo/pull/12 now?', 'Merge pull request #12 of the repository other/repo?']) {
+  for (const named of ['Merge other/repo#12 into main?', 'Merge https://github.com/other/repo/pull/12 now?']) {
     test(`a question that names another repository approves its pull request and not this repository's of the same number: ${JSON.stringify(named)}`, async ($, on) => {
       const b = world(on)
       await session($)
@@ -2759,6 +2760,9 @@ describe('in Mike\'s own turn a merge pick binds to the repository its question 
     ['a repository on another host', 'gh pr merge 12 -R ghe.example.com/o/r', undefined],
     ['a pull request URL on another host', 'gh pr merge https://ghe.example.com/o/r/pull/12', undefined],
     ['a placeholder the gate cannot fill', 'gh api -X PUT repos/o/$R/pulls/12/merge', undefined],
+    ['an API path with only the owner placeholder', 'gh api -X PUT repos/{owner}/otherrepo/pulls/12/merge', undefined],
+    ['an API path with only the repo placeholder', 'gh api -X PUT repos/other/{repo}/pulls/12/merge', undefined],
+    ['a cd that may or may not run, into another clone', 'cd /other/clone || cd /repo; gh pr merge 12', undefined],
     ['two GitHub remotes and no set-default', 'gh pr merge 12', { head: 'c1', pushed: 'c1', remoteUrls: TWO_REMOTES }],
     ['remotes that cannot be listed', 'gh pr merge 12', { head: 'c1', pushed: 'c1', remoteUrls: null }],
     ['a set-default that git cannot read', 'gh pr merge 12', { head: 'c1', pushed: 'c1', originUrl: HERE_URL, ghResolved: null }],
@@ -2786,7 +2790,10 @@ describe('in Mike\'s own turn a merge pick binds to the repository its question 
   test('the refusal for an unread repository says so, and the merge question says how to name another repository', () => {
     expect(MERGE_REPO_REFUSAL).toContain('cannot read which repository it acts on')
     expect(MERGE_REPO_REFUSAL).toContain('The pick stays unused.')
-    expect(MERGE_TARGET_REFUSAL).toContain('owner/repo#12')
+    expect(MERGE_TARGET_REFUSAL).toContain('approves that pull request in this repository only')
+    expect(MERGE_TARGET_REFUSAL).toContain('A number it writes as owner/repo#12, or a pull request URL, approves that pull request in that repository only.')
+    expect(MERGE_TARGET_REFUSAL).not.toContain('repository owner/repo"')
+    expect(RULES).not.toContain('"repository owner/repo"')
     expect(askRefusalOf(['merge'], { command: 'gh pr merge 12' })).toContain('name it as owner/repo#12 or by its URL')
   })
 
@@ -2806,13 +2813,119 @@ describe('in Mike\'s own turn a merge pick binds to the repository its question 
     expect(mergesOf('gh api repos/:owner/:repo/pulls/12/merge -X PUT').targets).toEqual([{ pr: '12', refs: [], isGh: true }])
   })
 
-  test('the question reader keeps the repositories a question names, and none for a plain number or a branch', () => {
-    expect(mergeNamesOf([PR_QUESTION]).repos).toEqual([])
-    expect(mergeNamesOf([question('How should feat/x land? Merge PR #12 into release/2.0?', [])]).repos).toEqual([])
-    expect(mergeNamesOf([question('Merge Other/Repo#12?', [])])).toMatchObject({ prs: ['12'], repos: ['other/repo'] })
-    expect(mergeNamesOf([question('Merge https://github.com/o/x/pull/7 now?', [])])).toMatchObject({ prs: ['7'], repos: ['o/x'] })
-    expect(mergeNamesOf([question('Merge PR 7 in repository `o/x`.', [])]).repos).toEqual(['o/x'])
-    expect(mergeNamesOf([question('Merge PR 7 of the o/x repo?', [])]).repos).toEqual(['o/x'])
+  test('the question reader pairs each repository with the number written with it, and keeps a number written alone for this repository', () => {
+    expect(mergeNamesOf([PR_QUESTION])).toMatchObject({ prs: ['12'], pairs: [] })
+    expect(mergeNamesOf([question('How should feat/x land? Merge PR #12 into release/2.0?', [])])).toMatchObject({ prs: ['12'], pairs: [] })
+    expect(mergeNamesOf([question('Merge Other/Repo#12?', [])])).toMatchObject({ prs: [], pairs: [{ repo: 'other/repo', pr: '12' }] })
+    expect(mergeNamesOf([question('Merge https://github.com/o/x/pull/7 now?', [])])).toMatchObject({ prs: [], pairs: [{ repo: 'o/x', pr: '7' }] })
+    expect(mergeNamesOf([question('Merge PR 12 (needed by acme/app#40) into main?', [])])).toMatchObject({ prs: ['12'], pairs: [{ repo: 'acme/app', pr: '40' }] })
+    for (const prose of ['Merge PR 7 in repository `o/x`.', 'Merge PR 7 of the o/x repo?', 'Merge PR 7? It touches the repo and/or docs.', 'Merge PR 7 for the client/server repo?']) {
+      expect([prose, mergeNamesOf([question(prose, [])])]).toMatchObject([prose, { prs: ['7'], pairs: [] }])
+    }
+  })
+
+  test('an API path counts as the folder\'s repository only with both placeholders', () => {
+    expect(mergesOf('gh api repos/{owner}/x/pulls/12/merge -X PUT').targets).toEqual([{ pr: '12', refs: [], isGh: true, repo: null }])
+    expect(mergesOf('gh api repos/:owner/x/pulls/12/merge -X PUT').targets).toEqual([{ pr: '12', refs: [], isGh: true, repo: null }])
+    expect(mergesOf('gh api repos/o/{repo}/pulls/12/merge -X PUT').targets).toEqual([{ pr: '12', refs: [], isGh: true, repo: null }])
+  })
+
+  test('a shell an earlier call moved into another clone does not move this session\'s repository', async ($, on) => {
+    const b = world(on)
+    await session($)
+    await pick($, b, 'Merge it', [PR_QUESTION])
+    b.cwd = '/other/clone'
+    expect(await bash($, b, 'gh pr merge 12')).toBe(MERGE_TARGET_REFUSAL)
+    expect(await bash($, b, 'gh pr merge 12 -R o/r')).toBeUndefined()
+    expect(await bash($, b, 'gh pr merge 12 -R o/r')).toMatch(DECLINED.merge)
+  })
+
+  test('in a turn another sender opened, a shell moved into another clone does not move this session\'s repository', async ($, on) => {
+    const b = world(on)
+    await $.session.start(start())
+    await $.prompt.submit(prompt('Watson is done with the fix', { kind: 'peer' }))
+    await pick($, b, 'Merge it', [PR_QUESTION])
+    b.cwd = '/other/clone'
+    expect(await bash($, b, 'gh pr merge 12')).toBe(MERGE_TARGET_REFUSAL)
+    b.cwd = '/repo'
+    expect(await bash($, b, 'gh pr merge 12')).toBeUndefined()
+    expect(await bash($, b, 'gh pr merge 12')).toBe(TURN_MERGE_REFUSAL.deny)
+  })
+
+  test('a session whose project is a worktree of this repository merges this repository\'s named pull request', async ($, on) => {
+    const b = world(on)
+    b.root = '/wt/unit'
+    b.cwd = '/wt/unit'
+    await session($)
+    await pick($, b, 'Merge it', [PR_QUESTION])
+    expect(await bash($, b, 'gh pr merge 12 -R other/repo')).toBe(MERGE_TARGET_REFUSAL)
+    expect(await bash($, b, 'gh pr merge 12')).toBeUndefined()
+  })
+
+  test('a question that cross-references another repository\'s pull request approves each number only in its own repository', async ($, on) => {
+    const b = world(on)
+    const cross = question('Merge PR 12 (needed by acme/app#40) into main?', ['Merge it', 'Open a PR'])
+    await session($)
+    await pick($, b, 'Merge it', [cross])
+    expect(await bash($, b, 'gh pr merge 12 -R acme/app')).toBe(MERGE_TARGET_REFUSAL)
+    expect(await bash($, b, 'gh pr merge 40')).toBe(MERGE_TARGET_REFUSAL)
+    expect(await bash($, b, 'gh pr merge https://github.com/acme/app/pull/12')).toBe(MERGE_TARGET_REFUSAL)
+    expect(await bash($, b, 'gh pr merge 12')).toBeUndefined()
+    await pick($, b, 'Merge it', [cross])
+    expect(await bash($, b, 'gh pr merge 40 -R acme/app')).toBeUndefined()
+    expect(await bash($, b, 'gh pr merge 40 -R acme/app')).toMatch(DECLINED.merge)
+  })
+
+  for (const prose of ['Merge PR 12? It touches the repo and/or docs.', 'Merge PR 12 for the client/server repo?', 'Merge pull request #12 of the repository o/x?']) {
+    test(`a question in ordinary prose names no repository, so its number means this repository: ${JSON.stringify(prose)}`, async ($, on) => {
+      const b = world(on)
+      await session($)
+      await pick($, b, 'Merge it', [question(prose, ['Merge it', 'Open a PR'])])
+      expect(await bash($, b, 'gh pr merge 12 -R o/x')).toBe(MERGE_TARGET_REFUSAL)
+      expect(await bash($, b, 'gh pr merge 12')).toBeUndefined()
+    })
+  }
+
+  test('a REST branch merge in another repository is refused under a pick for this repository\'s branch', async ($, on) => {
+    const b = world(on)
+    const branch = question('Merge feat into main?', ['Merge it', 'Open a PR'])
+    await session($)
+    await pick($, b, 'Merge it', [branch])
+    expect(await bash($, b, 'gh api repos/other/repo/merges -f base=main -f head=feat')).toBe(MERGE_TARGET_REFUSAL)
+    expect(await bash($, b, 'gh api repos/o/r/merges -f base=main -f head=feat')).toBeUndefined()
+  })
+
+  test('an API path with both placeholders follows GH_REPO in the environment', async ($, on) => {
+    const b = world(on, { env: { HOME, GH_REPO: 'other/repo' } })
+    await session($)
+    await pick($, b, 'Merge it', [PR_QUESTION])
+    expect(await bash($, b, 'gh api -X PUT repos/{owner}/{repo}/pulls/12/merge')).toBe(MERGE_TARGET_REFUSAL)
+    expect(await bash($, b, 'gh api -X PUT repos/o/r/pulls/12/merge')).toBeUndefined()
+  })
+
+  test('a cd that may or may not run counts every folder it can leave, and runs when they all hold this repository', async ($, on) => {
+    const b = world(on)
+    await session($)
+    await pick($, b, 'Merge it', [PR_QUESTION])
+    expect(await bash($, b, 'cd /repo || cd /wt/unit; gh pr merge 12')).toBeUndefined()
+  })
+
+  test('when this session\'s own repository cannot be read, a number written alone matches nothing, and the refusal names the routes that work', async ($, on) => {
+    const b = world(on)
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', remoteUrls: TWO_REMOTES }
+    await session($)
+    await pick($, b, 'Merge it', [PR_QUESTION])
+    expect(await bash($, b, 'gh pr merge 12 -R o/r')).toBe(MERGE_HERE_REFUSAL)
+    expect(await bash($, b, 'gh pr merge https://github.com/o/r/pull/12')).toBe(MERGE_HERE_REFUSAL)
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', originUrl: HERE_URL }
+    expect(await bash($, b, 'gh pr merge 12')).toBeUndefined()
+    b.repos['/repo'] = { head: 'c1', pushed: 'c1', remoteUrls: TWO_REMOTES }
+    await pick($, b, 'Merge it', [question('Merge o/r#12 into main?', ['Merge it', 'Open a PR'])])
+    expect(await bash($, b, 'gh pr merge 12 -R o/r')).toBeUndefined()
+    expect(MERGE_HERE_REFUSAL).toContain('cannot read this session\'s own repository')
+    expect(MERGE_HERE_REFUSAL).toContain('owner/repo#12')
+    expect(MERGE_HERE_REFUSAL).toContain('gh repo set-default')
+    expect(MERGE_HERE_REFUSAL).toContain('The pick stays unused.')
   })
 
   test('a gh line records the folder moves before it', () => {

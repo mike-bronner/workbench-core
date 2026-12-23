@@ -2976,7 +2976,7 @@ export const register: Register = on => {
       const isPaid = approval !== 'none' && isPaidByPick(committed, intoDefault, approval, request)
       if ((isPaid && approval.action === 'merge') || (isLinePaid && approval.kept === 'merge' && intoDefault > 0)) {
         const bound = await boundMergeTargetsOf($, mergeTargets, e.command)
-        const here = bound.some(each => each.isGh) ? await ghRepoAt($, await $.session.cwd()) : undefined
+        const here = bound.some(each => each.isGh) ? await ghRepoAt($, await $.session.root()) : undefined
         const target = mergeTargetRefusalOf(approval.names, bound, here)
         if (target !== undefined) return { deny: target }
       }

@@ -483,7 +483,7 @@ describe('AC5: leftovers are reported at session start', () => {
     const mine = entry({ session: SID, worktree: `${ROOT}/mine`, unit: 'mine', branch: 'unit/mine', database: 'wt_repo_mine_testing', createdAt: 6 })
     const { b, context } = await started($, on, [gone, tree, branch, database, mine], ['unit/branch'], [`${ROOT}/tree`, `${ROOT}/mine`])
     expect(context).toContain('# Provisioning ledger leftovers')
-    expect(context).toContain('Each unit belongs to the session that recorded it, so remove nothing and run none of these commands. Report the list to Mike.')
+    expect(context).toContain('Each unit belongs to the session that recorded it, so remove nothing and run none of these commands. Tell Mike about them once in this session, as a plain fact, in one short line for each unit or fewer. Add no offer and no question. Show him the cleanup commands only when he asks for them.')
     expect(context).toContain('cleans it up himself with the ! prefix.')
     expect(context).not.toContain('dropdb')
     expect(context).toContain(`- worktree ${ROOT}/tree (project /repo, recorded by session old-session at 1970-01-01T00:00:00.003Z). Mike runs:\n  - \`! git -C /repo worktree remove ${ROOT}/tree\`\n-`)

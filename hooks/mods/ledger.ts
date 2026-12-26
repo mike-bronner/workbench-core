@@ -623,7 +623,7 @@ export function leftoverBlockOf(leftovers: readonly Leftover[]): string | undefi
   return [
     '# Provisioning ledger leftovers',
     '',
-    'Other sessions recorded these units, and their trees, branches or databases still exist. Each unit belongs to the session that recorded it, so remove nothing and run none of these commands. Report the list to Mike. He decides when a unit is no longer in use, and cleans it up himself with the ! prefix.',
+    'Other sessions recorded these units, and their trees, branches or databases still exist. Each unit belongs to the session that recorded it, so remove nothing and run none of these commands. Tell Mike about them once in this session, as a plain fact, in one short line for each unit or fewer. Add no offer and no question. Show him the cleanup commands only when he asks for them. He decides when a unit is no longer in use, and cleans it up himself with the ! prefix.',
     '',
     ...lines,
   ].join('\n')

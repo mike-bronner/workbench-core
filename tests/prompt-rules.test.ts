@@ -498,9 +498,9 @@ describe('the working rules on tearing down provisioned units', () => {
   })
 
   test('the units other sessions recorded are left for Mike, and the leftover report keeps its words', () => {
-    expect(RULES).toContain('- Units that other sessions recorded are left for Mike. Remove none of them, and report them to Mike as the leftover list says.')
+    expect(RULES).toContain('- Units that other sessions recorded are left for Mike. Remove none of them, and run none of their cleanup commands. Tell Mike about them once in the session, as a plain fact, with no offer and no question. Show him their cleanup commands only when he asks for them.')
     const entry: LedgerEntry = { project: '/p', session: 's', createdAt: 0, unit: 'u', worktree: '/w', branch: 'b', database: 'd', connection: '', isDatabaseCreated: false }
-    expect(leftoverBlockOf([{ entry, hasTree: true, hasBranch: false, isAtStart: false }])).toContain('Other sessions recorded these units, and their trees, branches or databases still exist. Each unit belongs to the session that recorded it, so remove nothing and run none of these commands. Report the list to Mike. He decides when a unit is no longer in use, and cleans it up himself with the ! prefix.')
+    expect(leftoverBlockOf([{ entry, hasTree: true, hasBranch: false, isAtStart: false }])).toContain('Other sessions recorded these units, and their trees, branches or databases still exist. Each unit belongs to the session that recorded it, so remove nothing and run none of these commands. Tell Mike about them once in this session, as a plain fact, in one short line for each unit or fewer. Add no offer and no question. Show him the cleanup commands only when he asks for them. He decides when a unit is no longer in use, and cleans it up himself with the ! prefix.')
   })
 })
 

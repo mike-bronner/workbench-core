@@ -66,7 +66,14 @@ has "rule 3 keeps a fix out of the cost column"     'correctness fix is never fi
 has "rule 4 routes every decision to the tool"     'each decision Mike must make, and each blocking question, to him through `AskUserQuestion`'
 has "rule 4 puts grade and warning in the option"   "option's description carries its grade and any warning"
 has "rule 4 leaves no question in prose"            'never leave one in prose'
-has "rule 4 checks before it asks"                  'Before each `AskUserQuestion` call, verify the facts in every option, and confirm that the prompt, the repo, the vault and the docs cannot answer the question'
+has "rule 4 sorts each open point before the reply ends" 'Before you end a reply, sort each open point'
+has "rule 4 sends a decision to the tool"           'Ask a decision Mike must make through `AskUserQuestion`'
+has "rule 4 states a safe assumption and leaves it" 'State a safe assumption as a fact, and leave it there'
+has "rule 4 drops an optional offer"                'Drop an optional offer'
+has "rule 4 names offers as questions in prose"     'An offer such as "Tell me if", "let me know" or "say so" is a question left in prose'
+has "rule 4 shows a wrong and a right example"      'Wrong: "Tell me if [^"]*" Right: "[^"]*"'
+has "rule 4 keeps a step only Mike can do plain"    'A step only Mike can do, [^.]* stays a plain step in the reply, not a question'
+has "rule 4 checks before it asks"               'Before each `AskUserQuestion` call, verify the facts in every option, and confirm that the prompt, the repo, the vault and the docs cannot answer the question'
 has "rule 4 puts the context above the call"        'context the question needs in prose immediately above the call, in the same message'
 has "rule 4 lets a question that carries it all stand alone" 'A question that carries all of it needs no prose above it'
 has "rule 4 fits a question with no fixed choices"  'no fixed choices still fits the tool, because the dialog always offers Other'
@@ -254,6 +261,12 @@ if [ -n "$SAMPLE" ] && printf '%s\n' "$SAMPLE" | grep -qE '^- ' && [ -z "$BARE_S
   ok "every sample status line leads with a status emoji"
 else
   no "every sample status line leads with a status emoji" "no status line, or: $BARE_STATUS"
+fi
+OFFER="$(printf '%s\n' "$SAMPLE" | grep -iE -m1 'tell me if|let me know|say so|(^|[.!?:] +)(- +)?say [^.!?]{0,60} and i\b|would you like|do you want|\?')"
+if [ -n "$SAMPLE" ] && [ -z "$OFFER" ]; then
+  ok "the sample leaves no question or offer in prose"
+else
+  no "the sample leaves no question or offer in prose" "no sample, or: $OFFER"
 fi
 if [ "$(printf '%s\n' "$SAMPLE" | grep -cE '^\|[ :-]*-[ :|-]*\|$')" -le 1 ]; then
   ok "the sample holds one table at most"

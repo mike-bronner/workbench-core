@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from 'claude-code/testing'
 
-import { REPROMPT_REASON } from '../hooks/mods/question-rule'
+import { ASKS_NOTHING, REPROMPT_REASON } from '../hooks/mods/question-rule'
 import { COMPACT_AT, ROW_BUDGET, factsOf, learningsAfter, lineOf, noticesOf, rowsOf, skillNameOf } from '../hooks/mods/status-line'
 import { DAY, NOTICES, START, bandShows, bench, lastLine, paneShows, run, start, turn } from './bench'
 
@@ -121,7 +121,7 @@ describe('AC6: the status line carries the workbench facts beside the meter', ()
   test('the row meter never re-prompts: a long reply with no question stops', async ($, on) => {
     bench(on)
     on('classic.Stop', () => ({}))
-    on('model.classify', () => ({ value: 'asks-the-user-nothing-or-only-rhetorically' }))
+    on('model.classify', () => ({ value: ASKS_NOTHING }))
     await $.session.start(start())
     await $.prompt.submit({ text: 'go', wait: false, origin: { kind: 'composer' } })
     const long = Array.from({ length: 90 }, () => 'a line of the reply').join('\n')
